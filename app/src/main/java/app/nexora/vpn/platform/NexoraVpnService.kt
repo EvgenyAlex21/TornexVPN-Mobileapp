@@ -14,7 +14,7 @@ import app.tornex.vpn.R
  * This prototype intentionally fails closed: it does not call Builder.establish(),
  * create a dummy TUN, or claim that traffic is protected while libbox is absent.
  */
-class TornexVpnService : VpnService() {
+class TornexVPNService : VpnService() {
     override fun onBind(intent: Intent?): IBinder? {
         // Android binds this action to establish the system-managed VPN permission channel.
         return if (intent?.action == SERVICE_INTERFACE) super.onBind(intent) else null

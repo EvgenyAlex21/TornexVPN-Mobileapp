@@ -17,17 +17,23 @@ object RoutingPolicyCompiler {
 
     fun buildRoute(settings: AppSettings, finalOutbound: String): JSONObject {
         require(finalOutbound.isNotBlank()) { "Не задан конечный маршрут" }
-        val packages = settings.selectedPackages
-            .map(String::trim)
-            .filter(::isValidPackageName)
-            .distinct()
-            .sorted()
-        require(packages.size <= 500) { "Слишком много приложений в правиле маршрутизации" }
+        val packages = normalizePackageNames(settings.selectedPackages)
         val directDomains = normalizeDomains(settings.directDomains)
         val blockedDomains = normalizeDomains(settings.blockedDomains)
 
         val mode = normalizeMode(settings.routingMode)
+        if (mode == MODE_INCLUDE) {
+            require(packages.isNotEmpty()) {
+                "Режим «Только выбранные» требует хотя бы одного выбранного приложения"
+            }
+        }
         val rules = JSONArray()
+
+        // Domain rules rely on SNI / HTTP Host extraction; sniff is a non-final action
+        // and must run before any rule that matches domain_suffix.
+        if (directDomains.isNotEmpty() || blockedDomains.isNotEmpty()) {
+            rules.put(JSONObject().put("action", "sniff"))
+        }
 
         if (settings.bypassLan) {
             rules.put(
@@ -62,12 +68,9 @@ object RoutingPolicyCompiler {
             )
         }
 
-        val final = when (mode) {
-            MODE_INCLUDE -> if (packages.isEmpty()) "direct" else "direct"
-            MODE_EXCLUDE, MODE_ALL -> finalOutbound
-            else -> finalOutbound
-        }
-        return JSONObject().put("rules", rules).put("final", final)
+        // TUN include_package already limits capture to the selected apps.
+        // Their default route must therefore be the VPN outbound, never direct.
+        return JSONObject().put("rules", rules).put("final", finalOutbound)
     }
 
     /** Parses one domain per line; wildcard prefixes are stored as suffix matches. */
@@ -81,6 +84,14 @@ object RoutingPolicyCompiler {
         MODE_INCLUDE, "only_selected", "только выбранные" -> MODE_INCLUDE
         MODE_EXCLUDE, "исключить выбранные" -> MODE_EXCLUDE
         else -> MODE_ALL
+    }
+
+    fun normalizePackageNames(values: List<String>): List<String> {
+        require(values.size <= 500) { "Слишком много приложений в правиле маршрутизации" }
+        return values.map(String::trim)
+            .filter(::isValidPackageName)
+            .distinct()
+            .sorted()
     }
 
     private fun normalizeDomains(values: List<String>): List<String> {

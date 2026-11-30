@@ -24,26 +24,11 @@ object SingBoxConfigBuilder {
         }
         if (profile.protocol.equals("JSON", ignoreCase = true)) {
             val supplied = JSONObject(profile.rawConfig)
-            val outbounds = supplied.optJSONArray("outbounds")
-            val looksLikeSingBox = outbounds != null && outbounds.length() > 0 &&
-                (0 until outbounds.length()).any { outbounds.optJSONObject(it)?.has("type") == true }
-            require(looksLikeSingBox) {
-                "Для запуска требуется sing-box JSON с массивом outbounds и полями type; Xray JSON пока можно только хранить"
-            }
-            return supplied.toString(2)
+            return applyRoutingToCustomConfig(supplied, settings).toString(2)
         }
 
         val outbound = buildOutbound(profile)
-        val inbounds = JSONArray().put(
-            JSONObject()
-                .put("type", "tun")
-                .put("tag", "tun-in")
-                .put("address", JSONArray().put("172.19.0.1/30").put("fdfe:dcba:9876::1/126"))
-                .put("mtu", 1400)
-                .put("auto_route", true)
-                .put("dns_mode", "hijack")
-                .put("stack", "system")
-        )
+        val inbounds = JSONArray().put(buildTunInbound(settings))
         val outbounds = JSONArray()
             .put(outbound)
             .put(JSONObject().put("type", "direct").put("tag", "direct"))
@@ -117,16 +102,7 @@ object SingBoxConfigBuilder {
             .put("servers", dnsServers)
             .put("final", if (config.dnsServers.isEmpty()) DNS_TAG else "wg-dns-0")
             .put("strategy", "prefer_ipv4")
-        val inbounds = JSONArray().put(
-            JSONObject()
-                .put("type", "tun")
-                .put("tag", "tun-in")
-                .put("address", JSONArray().put("172.19.0.1/30").put("fdfe:dcba:9876::1/126"))
-                .put("mtu", 1400)
-                .put("auto_route", true)
-                .put("dns_mode", "hijack")
-                .put("stack", "system")
-        )
+        val inbounds = JSONArray().put(buildTunInbound(settings))
         val outbounds = JSONArray()
             .put(JSONObject().put("type", "direct").put("tag", "direct"))
             .put(JSONObject().put("type", "block").put("tag", "block"))
@@ -140,6 +116,112 @@ object SingBoxConfigBuilder {
             .put("outbounds", outbounds)
             .put("route", route)
             .toString(2)
+    }
+
+    private fun buildTunInbound(settings: AppSettings): JSONObject {
+        val packages = RoutingPolicyCompiler.normalizePackageNames(settings.selectedPackages)
+        val mode = RoutingPolicyCompiler.normalizeMode(settings.routingMode)
+        if (mode == RoutingPolicyCompiler.MODE_INCLUDE) {
+            require(packages.isNotEmpty()) {
+                "Режим «Только выбранные» требует хотя бы одного выбранного приложения"
+            }
+        }
+
+        return JSONObject()
+            .put("type", "tun")
+            .put("tag", "tun-in")
+            .put("address", JSONArray().put("172.19.0.1/30").put("fdfe:dcba:9876::1/126"))
+            .put("mtu", 1400)
+            .put("auto_route", true)
+            .put("dns_mode", "hijack")
+            .apply {
+                when (mode) {
+                    RoutingPolicyCompiler.MODE_INCLUDE -> put("include_package", JSONArray(packages))
+                    RoutingPolicyCompiler.MODE_EXCLUDE -> if (packages.isNotEmpty()) {
+                        put("exclude_package", JSONArray(packages))
+                    }
+                }
+            }
+    }
+
+    /**
+     * Merge Tornex routing preferences into an imported sing-box configuration.
+     * Existing custom rules remain after Tornex's app/domain/LAN rules so the UI
+     * preferences have deterministic priority. A TUN inbound is mandatory.
+     */
+    private fun applyRoutingToCustomConfig(config: JSONObject, settings: AppSettings): JSONObject {
+        val outbounds = config.optJSONArray("outbounds")
+        require(outbounds != null && outbounds.length() > 0 &&
+            (0 until outbounds.length()).any { outbounds.optJSONObject(it)?.has("type") == true }) {
+            "Для запуска требуется sing-box JSON с массивом outbounds и полями type; Xray JSON пока можно только хранить"
+        }
+
+        val inbounds = config.optJSONArray("inbounds")
+            ?: throw IllegalArgumentException("В sing-box JSON отсутствует массив inbounds")
+        val tunInbounds = (0 until inbounds.length()).mapNotNull { inbounds.optJSONObject(it) }
+            .filter { it.optString("type") == "tun" }
+        require(tunInbounds.isNotEmpty()) {
+            "Для Android VPN в пользовательском JSON нужен inbound с type=tun"
+        }
+
+        val packages = RoutingPolicyCompiler.normalizePackageNames(settings.selectedPackages)
+        val mode = RoutingPolicyCompiler.normalizeMode(settings.routingMode)
+        if (mode == RoutingPolicyCompiler.MODE_INCLUDE) {
+            require(packages.isNotEmpty()) {
+                "Режим «Только выбранные» требует хотя бы одного выбранного приложения"
+            }
+        }
+        tunInbounds.forEach { inbound ->
+            // Android package filters are supported on TUN only with auto_route.
+            inbound.put("auto_route", true)
+            inbound.put("dns_mode", "hijack")
+            when (mode) {
+                RoutingPolicyCompiler.MODE_INCLUDE -> {
+                    val existing = inbound.optJSONArray("include_package")
+                    val allowed = if (existing == null) packages else {
+                        val original = (0 until existing.length()).map { existing.optString(it) }.toSet()
+                        packages.filter { it in original }
+                    }
+                    require(allowed.isNotEmpty()) {
+                        "Список приложений custom JSON и Tornex не пересекается"
+                    }
+                    inbound.put("include_package", JSONArray(allowed))
+                }
+                RoutingPolicyCompiler.MODE_EXCLUDE -> {
+                    val merged = (0 until (inbound.optJSONArray("exclude_package")?.length() ?: 0))
+                        .map { inbound.optJSONArray("exclude_package")!!.optString(it) } + packages
+                    val excluded = RoutingPolicyCompiler.normalizePackageNames(merged)
+                    if (excluded.isNotEmpty()) inbound.put("exclude_package", JSONArray(excluded))
+                }
+            }
+        }
+
+        val route = config.optJSONObject("route") ?: JSONObject().also { config.put("route", it) }
+        val configuredFinal = route.optString("final").takeIf { it.isNotBlank() }
+            ?.let { tag ->
+                (0 until outbounds.length()).mapNotNull { outbounds.optJSONObject(it) }
+                    .firstOrNull { it.optString("tag") == tag && it.optString("type") !in setOf("direct", "block", "dns") }
+                    ?.optString("tag")
+            }
+        val finalTag = configuredFinal
+            ?: (0 until outbounds.length()).mapNotNull { outbounds.optJSONObject(it) }
+                .firstOrNull { it.optString("type") !in setOf("direct", "block", "dns") }
+                ?.optString("tag")?.takeIf { it.isNotBlank() }
+            ?: throw IllegalArgumentException("В custom JSON не найден исходящий VPN outbound")
+
+        val generatedRules = RoutingPolicyCompiler.buildRoute(settings, finalTag).getJSONArray("rules")
+        val existingRules = route.optJSONArray("rules") ?: JSONArray()
+        val mergedRules = JSONArray()
+        for (index in 0 until generatedRules.length()) mergedRules.put(generatedRules.getJSONObject(index))
+        for (index in 0 until existingRules.length()) mergedRules.put(existingRules.get(index))
+        route.put("rules", mergedRules)
+        if (mode == RoutingPolicyCompiler.MODE_INCLUDE) {
+            // The TUN captures only these apps; their fallback route must be the VPN outbound.
+            route.put("final", finalTag)
+        } else if (!route.has("final")) {
+            route.put("final", finalTag)
+        }
+        return config
     }
 
     private fun bootstrapDnsServer(): JSONObject = JSONObject()

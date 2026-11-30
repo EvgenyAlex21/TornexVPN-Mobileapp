@@ -21,7 +21,7 @@ class RoutingPolicyCompilerTest {
             AppSettings(routingMode = "include", selectedPackages = listOf("com.example.mail", "com.example.maps"), bypassLan = false),
             "proxy"
         )
-        assertEquals("direct", route.getString("final"))
+        assertEquals("proxy", route.getString("final"))
         val appRule = route.getJSONArray("rules").getJSONObject(0)
         assertEquals("route", appRule.getString("action"))
         assertEquals("proxy", appRule.getString("outbound"))
@@ -37,13 +37,14 @@ class RoutingPolicyCompilerTest {
         assertEquals("direct", route.getJSONArray("rules").getJSONObject(0).getString("outbound"))
     }
 
-    @Test fun includeModeWithoutAppsFailsOpenToDirectRatherThanCapturingEverything() {
-        val route = RoutingPolicyCompiler.buildRoute(
-            AppSettings(routingMode = "include", selectedPackages = emptyList(), bypassLan = false),
-            "proxy"
-        )
-        assertEquals("direct", route.getString("final"))
-        assertEquals(0, route.getJSONArray("rules").length())
+    @Test fun includeModeWithoutAppsFailsClosed() {
+        val error = org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            RoutingPolicyCompiler.buildRoute(
+                AppSettings(routingMode = "include", selectedPackages = emptyList(), bypassLan = false),
+                "proxy"
+            )
+        }
+        assertTrue(error.message.orEmpty().contains("хотя бы одного"))
     }
 
     @Test fun packageNamesAreSanitizedAndDeduplicated() {
@@ -78,12 +79,13 @@ class RoutingPolicyCompilerTest {
             "proxy"
         )
         val rules = route.getJSONArray("rules")
-        assertEquals(4, rules.length())
-        assertTrue(rules.getJSONObject(0).has("ip_is_private"))
-        assertEquals("reject", rules.getJSONObject(1).getString("action"))
-        assertEquals("route", rules.getJSONObject(2).getString("action"))
-        assertEquals("direct", rules.getJSONObject(2).getString("outbound"))
+        assertEquals(5, rules.length())
+        assertEquals("sniff", rules.getJSONObject(0).getString("action"))
+        assertTrue(rules.getJSONObject(1).has("ip_is_private"))
+        assertEquals("reject", rules.getJSONObject(2).getString("action"))
+        assertEquals("route", rules.getJSONObject(3).getString("action"))
         assertEquals("direct", rules.getJSONObject(3).getString("outbound"))
+        assertEquals("direct", rules.getJSONObject(4).getString("outbound"))
     }
 
     @Test fun parsesInternationalAndWildcardDomainsToAsciiSuffixes() {
@@ -105,6 +107,15 @@ class RoutingPolicyCompilerTest {
             RoutingPolicyCompiler.parseDomainLines((1..201).joinToString("\n") { "host$it.example" })
         }
         assertTrue(error.message.orEmpty().contains("не более 200"))
+    }
+
+
+    @Test fun domainRulesArePrecededByProtocolSniff() {
+        val route = RoutingPolicyCompiler.buildRoute(
+            AppSettings(directDomains = listOf("example.net"), bypassLan = false),
+            "proxy"
+        )
+        assertEquals("sniff", route.getJSONArray("rules").getJSONObject(0).getString("action"))
     }
 
 }

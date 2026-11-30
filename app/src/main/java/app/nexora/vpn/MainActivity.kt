@@ -92,6 +92,8 @@ import app.tornex.vpn.data.SubscriptionProfile
 import app.tornex.vpn.importer.ProfileParser
 import app.tornex.vpn.diagnostics.EndpointProbe
 import app.tornex.vpn.diagnostics.toUiText
+import app.tornex.vpn.engine.LibboxConfigValidator
+import app.tornex.vpn.engine.LibboxRuntimeInitializer
 import app.tornex.vpn.engine.config.SingBoxConfigBuilder
 import app.tornex.vpn.engine.config.RoutingPolicyCompiler
 import app.tornex.vpn.importer.SubscriptionFetcher
@@ -435,9 +437,21 @@ private fun TornexApp(store: EncryptedProfileStore, initialImportText: String?, 
                                 if (selected == null) notifyUser("Сначала импортируйте сервер")
                                 else runCatching { SingBoxConfigBuilder.build(selected, snapshot.settings) }
                                     .onSuccess { content ->
-                                        pendingExportContent = content
-                                        val safeName = selected.name.replace(Regex("[^A-Za-z0-9._-]+"), "_").take(40).ifBlank { "server" }
-                                        configExporter.launch("tornex-$safeName.json")
+                                        scope.launch {
+                                            runCatching {
+                                                withContext(Dispatchers.IO) {
+                                                    LibboxRuntimeInitializer.ensureInitialized(context.applicationContext)
+                                                    LibboxConfigValidator.validate(content)
+                                                }
+                                            }.onSuccess { result ->
+                                                pendingExportContent = content
+                                                val safeName = selected.name.replace(Regex("[^A-Za-z0-9._-]+"), "_").take(40).ifBlank { "server" }
+                                                configExporter.launch("tornex-$safeName.json")
+                                                notifyUser("Конфигурация принята sing-box ${result.coreVersion}. VPN-туннель при этом не запускался.")
+                                            }.onFailure { error ->
+                                                notifyUser("Проверка libbox не пройдена: ${error.message}")
+                                            }
+                                        }
                                     }
                                     .onFailure { notifyUser("Не удалось подготовить конфигурацию: ${it.message}") }
                             }
@@ -1017,7 +1031,7 @@ private fun RoutingScreen(
                     FilterChip(selected = mode == RoutingPolicyCompiler.MODE_EXCLUDE, onClick = { onSettingsChange(settings.copy(routingMode = RoutingPolicyCompiler.MODE_EXCLUDE)) }, label = { Text("Исключить выбранные") })
                     Text(
                         when (mode) {
-                            RoutingPolicyCompiler.MODE_INCLUDE -> "Выбранные приложения пойдут через VPN; остальные — напрямую. Если список пуст, весь трафик останется прямым."
+                            RoutingPolicyCompiler.MODE_INCLUDE -> "Через VPN пойдут только выбранные приложения. Для включения режима нужно выбрать хотя бы одно приложение; пустой список не позволит запустить конфигурацию."
                             RoutingPolicyCompiler.MODE_EXCLUDE -> "Выбранные приложения пойдут напрямую; остальные — через VPN."
                             else -> "Весь трафик пойдёт через выбранный VPN-сервер, кроме локальных адресов при включённом обходе LAN."
                         },

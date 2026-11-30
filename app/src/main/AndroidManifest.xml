@@ -57,7 +57,7 @@
         </activity>
 
         <service
-            android:name=".platform.TornexVpnService"
+            android:name=".platform.TornexVPNService"
             android:exported="true"
             android:permission="android.permission.BIND_VPN_SERVICE"
             android:foregroundServiceType="systemExempted">

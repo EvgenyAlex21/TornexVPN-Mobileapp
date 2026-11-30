@@ -1,6 +1,7 @@
 package app.tornex.vpn.engine
 
 import app.tornex.vpn.data.AppSettings
+import app.tornex.vpn.data.NodeProfile
 import app.tornex.vpn.engine.config.SingBoxConfigBuilder
 import app.tornex.vpn.importer.ProfileParser
 import org.json.JSONObject
@@ -167,8 +168,13 @@ PersistentKeepalive = 25
             bypassLan = true
         )
         val config = JSONObject(SingBoxConfigBuilder.build(profile, settings))
+        val tun = config.getJSONArray("inbounds").getJSONObject(0)
+        assertEquals("com.example.browser", tun.getJSONArray("include_package").getString(0))
+        assertEquals("com.example.chat", tun.getJSONArray("include_package").getString(1))
+        assertTrue(tun.getBoolean("auto_route"))
+        assertEquals("hijack", tun.getString("dns_mode"))
         val route = config.getJSONObject("route")
-        assertEquals("direct", route.getString("final"))
+        assertEquals("proxy", route.getString("final"))
         val rules = route.getJSONArray("rules")
         assertEquals(2, rules.length())
         assertTrue(rules.getJSONObject(0).getBoolean("ip_is_private"))
@@ -178,6 +184,94 @@ PersistentKeepalive = 25
             .getJSONObject(1)
         assertEquals("8.8.8.8", dns.getString("server"))
         assertEquals("dns.google", dns.getJSONObject("tls").getString("server_name"))
+    }
+
+
+    @Test
+    fun buildsExcludePackageFilterOnTunInbound() {
+        val profile = ProfileParser.parseLink(
+            "vless://11111111-1111-1111-1111-111111111111@edge.example:443?security=tls&sni=edge.example#Test"
+        )
+        val config = JSONObject(
+            SingBoxConfigBuilder.build(
+                profile,
+                AppSettings(routingMode = "exclude", selectedPackages = listOf("com.example.bank"))
+            )
+        )
+        val tun = config.getJSONArray("inbounds").getJSONObject(0)
+        assertEquals("com.example.bank", tun.getJSONArray("exclude_package").getString(0))
+        assertFalse(tun.has("include_package"))
+        assertTrue(tun.getBoolean("auto_route"))
+        assertEquals("hijack", tun.getString("dns_mode"))
+    }
+
+    @Test
+    fun includeModeWithoutSelectedApplicationsCannotGenerateTunConfig() {
+        val profile = ProfileParser.parseLink(
+            "vless://11111111-1111-1111-1111-111111111111@edge.example:443?security=tls&sni=edge.example#Test"
+        )
+        val error = org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            SingBoxConfigBuilder.build(profile, AppSettings(routingMode = "include"))
+        }
+        assertTrue(error.message.orEmpty().contains("хотя бы одного"))
+    }
+
+    @Test
+    fun customSingBoxJsonReceivesPackageAndDomainRulesWithoutDroppingExistingRules() {
+        val custom = NodeProfile(
+            name = "Custom",
+            protocol = "JSON",
+            host = "",
+            port = 0,
+            rawConfig = """
+                {
+                  "inbounds": [{"type":"tun","tag":"custom-tun","address":["172.19.0.1/30"],"auto_route":true}],
+                  "outbounds": [{"type":"vless","tag":"proxy","server":"edge.example","server_port":443,"uuid":"11111111-1111-1111-1111-111111111111"},{"type":"direct","tag":"direct"}],
+                  "route": {"final":"proxy","rules":[{"ip_is_private":true,"action":"route","outbound":"direct"}]}
+                }
+            """.trimIndent()
+        )
+        val config = JSONObject(
+            SingBoxConfigBuilder.build(
+                custom,
+                AppSettings(
+                    routingMode = "include",
+                    selectedPackages = listOf("com.example.browser"),
+                    directDomains = listOf("example.org"),
+                    bypassLan = false
+                )
+            )
+        )
+        val tun = config.getJSONArray("inbounds").getJSONObject(0)
+        assertEquals("com.example.browser", tun.getJSONArray("include_package").getString(0))
+        assertTrue(tun.getBoolean("auto_route"))
+        assertEquals("hijack", tun.getString("dns_mode"))
+        val rules = config.getJSONObject("route").getJSONArray("rules")
+        assertEquals("sniff", rules.getJSONObject(0).getString("action"))
+        assertEquals("direct", rules.getJSONObject(1).getString("outbound"))
+        assertEquals("proxy", rules.getJSONObject(2).getString("outbound"))
+        assertEquals("direct", rules.getJSONObject(3).getString("outbound"))
+        assertEquals(4, rules.length())
+    }
+
+    @Test
+    fun includeOnlyCustomConfigForcesProxyAsFallbackRoute() {
+        val custom = NodeProfile(
+            name = "Custom direct-final",
+            protocol = "JSON",
+            host = "",
+            port = 0,
+            rawConfig = """{"inbounds":[{"type":"tun","tag":"tun-in"}],"outbounds":[{"type":"vless","tag":"proxy","server":"edge.example","server_port":443,"uuid":"11111111-1111-1111-1111-111111111111"},{"type":"direct","tag":"direct"}],"route":{"final":"direct"}}"""
+        )
+        val config = JSONObject(
+            SingBoxConfigBuilder.build(
+                custom,
+                AppSettings(routingMode = "include", selectedPackages = listOf("com.example.browser"), bypassLan = false)
+            )
+        )
+        assertEquals("proxy", config.getJSONObject("route").getString("final"))
+        val tun = config.getJSONArray("inbounds").getJSONObject(0)
+        assertEquals("com.example.browser", tun.getJSONArray("include_package").getString(0))
     }
 
 }
