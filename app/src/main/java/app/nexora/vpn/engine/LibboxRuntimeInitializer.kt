@@ -44,7 +44,7 @@ object LibboxRuntimeInitializer {
             // Optional fields are applied only when exposed by the resolved gomobile binding.
             setOptional(options, "setCommandServerListenPort", 0)
             setOptional(options, "setFixAndroidStack", true)
-            setOptional(options, "setLogMaxLines", 300)
+            setOptional(options, "setLogMaxLines", 300L)
             setOptional(options, "setDebug", false)
             val packageInfo = app.packageManager.getPackageInfo(app.packageName, 0)
             val appVersionCode = if (android.os.Build.VERSION.SDK_INT >= 28) {
@@ -53,7 +53,7 @@ object LibboxRuntimeInitializer {
                 @Suppress("DEPRECATION") packageInfo.versionCode.toLong()
             }
             setOptional(options, "setAppVersion", appVersionCode.toString())
-            setOptional(options, "setAppMarketingVersion", packageInfo.versionName ?: "0.20.0")
+            setOptional(options, "setAppMarketingVersion", packageInfo.versionName ?: "0.21.0")
             setOptional(options, "setOomKillerEnabled", false)
             setOptional(options, "setPowerReportEnabled", false)
 

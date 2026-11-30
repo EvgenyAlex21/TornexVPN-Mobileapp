@@ -503,9 +503,10 @@ internal class AndroidLibboxPlatform(private val service: VpnService) {
             caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "InterfaceTypeEthernet"
             else -> null
         }
-        if (field == null) return 0
+        val fallback = INTERFACE_TYPE_OTHER
+        if (field == null) return fallback
         return runCatching { Class.forName("io.nekohasekai.libbox.Libbox").getField(field).getInt(null) }
-            .getOrDefault(0)
+            .getOrDefault(fallback)
     }
 
     private fun routePrefixes(iterator: Any?): List<Pair<InetAddress, Int>> {
@@ -574,6 +575,7 @@ internal class AndroidLibboxPlatform(private val service: VpnService) {
         val capitalized = property.replaceFirstChar { it.uppercase() }
         val setters = when (property) {
             "dnsServer" -> listOf("setDNSServer", "setDnsServer")
+            "mtu" -> listOf("setMTU", "setMtu")
             else -> listOf("set$capitalized")
         }
         val method = target.javaClass.methods.firstOrNull { it.name in setters && it.parameterCount == 1 }
@@ -598,5 +600,8 @@ internal class AndroidLibboxPlatform(private val service: VpnService) {
         }
     }
 
-    companion object { private const val TAG = "TornexLibboxPlatform" }
+    companion object {
+        private const val TAG = "TornexLibboxPlatform"
+        private const val INTERFACE_TYPE_OTHER = 3 // Libbox.InterfaceTypeOther
+    }
 }

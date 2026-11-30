@@ -160,8 +160,10 @@ object ProfileParser {
     }
 
     private fun decodeBase64(value: String): ByteArray? {
-        if (value.isBlank()) return null
-        val padded = value.replace('-', '+').replace('_', '/') + "=".repeat((4 - value.length % 4) % 4)
+        // Subscription bodies are often wrapped across lines; strip whitespace and accept URL-safe alphabet.
+        val clean = value.filterNot { it.isWhitespace() }.trimEnd('=')
+        if (clean.isEmpty()) return null
+        val padded = clean.replace('-', '+').replace('_', '/') + "=".repeat((4 - clean.length % 4) % 4)
         return try {
             Base64.getDecoder().decode(padded)
         } catch (_: IllegalArgumentException) {

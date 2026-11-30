@@ -1671,7 +1671,7 @@ private fun SettingsScreen(
             FeatureInfoCard("Сетевое ядро", "Android PlatformInterface и CommandServer связаны в исходниках. Настоящий AAR libbox 1.14.4 в архив не вложен; JNI, создание TUN и передача трафика ещё не подтверждены.", "Ожидает AAR")
         }
         item {
-            FeatureInfoCard("Версия", "Tornex VPN 0.20.0 · Android 8.0+ · Kotlin / Jetpack Compose.", "Source build")
+            FeatureInfoCard("Версия", "Tornex VPN 0.21.0 · Android 8.0+ · Kotlin / Jetpack Compose.", "Source build")
         }
     }
 }
