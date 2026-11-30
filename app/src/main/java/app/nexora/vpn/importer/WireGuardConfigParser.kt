@@ -4,7 +4,6 @@ import app.tornex.vpn.engine.IpLiteralParser
 import java.net.IDN
 import java.util.Base64
 
-/** Strict, dependency-light parser for standard WireGuard INI configuration files. */
 object WireGuardConfigParser {
     data class Peer(
         val endpointHost: String,
@@ -155,7 +154,6 @@ object WireGuardConfigParser {
         }.getOrDefault(false)
     }
 
-    /** Strict CIDR validation uses the local numeric parser and can never perform DNS. */
     private fun isCidr(value: String): Boolean {
         if (value.count { it == '/' } != 1) return false
         val host = value.substringBefore('/', missingDelimiterValue = "")

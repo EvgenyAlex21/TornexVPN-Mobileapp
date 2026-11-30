@@ -1,12 +1,5 @@
 package app.tornex.vpn.data
 
-/**
- * Rebases a UI edit made against [base] onto the latest persisted snapshot.
- *
- * Background subscription refreshes can update the vault while the UI is open. Persisting a
- * stale whole-snapshot value would otherwise discard that refresh. Only fields actually changed
- * by the UI edit are applied; unrelated fields retain the latest persisted values.
- */
 object SnapshotDelta {
     fun rebase(base: AppSnapshot, edited: AppSnapshot, latest: AppSnapshot): AppSnapshot {
         val subscriptions = mergeSubscriptions(base.subscriptions, edited.subscriptions, latest.subscriptions)
@@ -41,7 +34,6 @@ object SnapshotDelta {
         val editedById = edited.associateBy { it.id }
         val result = latest.toMutableList()
 
-        // Deletions requested by the user apply to the current snapshot too.
         (baseById.keys - editedById.keys).forEach { removedId ->
             result.removeAll { it.id == removedId }
         }

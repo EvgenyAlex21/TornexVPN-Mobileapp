@@ -25,7 +25,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.IOException
 
-/** Updates one HTTPS subscription without holding the vault lock during network I/O. */
 class SubscriptionRefreshWorker(
     appContext: Context,
     params: WorkerParameters
@@ -67,15 +66,11 @@ class SubscriptionRefreshWorker(
             var refreshedName: String? = null
             var shouldNotify = false
             VaultProcessLock.mutex.withLock {
-                // Re-read after the network request: UI edits or a manual refresh may have
-                // committed while this worker was downloading the subscription.
                 val latest = withContext(Dispatchers.IO) { store.load() }
                 val latestSubscription = latest.subscriptions.firstOrNull { it.id == subscriptionId }
                 if (!latest.settings.autoRefreshSubscriptions || latestSubscription == null ||
                     latestSubscription.url != subscription.url
                 ) {
-                    // The user may have changed or removed this subscription while the fetch
-                    // was running. Never apply a response fetched from an outdated URL.
                     return@withLock
                 }
                 val merged = SubscriptionManager.mergeRefresh(
@@ -103,7 +98,6 @@ class SubscriptionRefreshWorker(
         } catch (_: IOException) {
             if (runAttemptCount < MAX_IO_RETRIES) Result.retry() else Result.failure()
         } catch (_: Exception) {
-            // Avoid writing server credentials or response contents to WorkManager's logs.
             Result.failure()
         }
     }

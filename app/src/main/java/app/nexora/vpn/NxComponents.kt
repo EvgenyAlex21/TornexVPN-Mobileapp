@@ -51,7 +51,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** Full-screen canvas with a soft accent glow that follows the connection state. */
 @Composable
 internal fun NxBackground(accent: Color, modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
     val animated by animateColorAsState(accent, tween(600), label = "bg-accent")
@@ -273,7 +272,6 @@ internal fun NxSearchField(
     )
 }
 
-/** Big round connect button: idle glow, pulsing rings when live, rotating arc while connecting. */
 @Composable
 internal fun PowerButton(connected: Boolean, starting: Boolean, failed: Boolean, compact: Boolean = false, onClick: () -> Unit) {
     val transition = rememberInfiniteTransition(label = "power")
@@ -347,7 +345,6 @@ internal fun PowerButton(connected: Boolean, starting: Boolean, failed: Boolean,
 
 internal data class NxNavItem(val label: String, val icon: ImageVector)
 
-/** Floating pill navigation, similar to modern VPN clients. */
 @Composable
 internal fun NxBottomNav(items: List<NxNavItem>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
     val shape = RoundedCornerShape(30.dp)

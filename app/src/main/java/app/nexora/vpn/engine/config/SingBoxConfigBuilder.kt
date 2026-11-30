@@ -11,10 +11,6 @@ import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.util.Base64
 
-/**
- * Converts supported share links and WireGuard INI files into a sing-box 1.14+ client config.
- * This class only prepares JSON; it does not start a VPN or establish a TUN.
- */
 object SingBoxConfigBuilder {
     private const val PROXY_TAG = "proxy"
     private const val DNS_TAG = "remote-dns"
@@ -111,7 +107,6 @@ object SingBoxConfigBuilder {
             .toString(2)
     }
 
-    /** Enable persistent cache for remote SRS and FakeIP mappings on Android. */
     private fun applyCacheFileSettings(config: JSONObject, settings: AppSettings, forceEnabled: Boolean = false) {
         val hasRemoteSets = settings.remoteRuleSets.any { it.enabled }
         if (!forceEnabled && !hasRemoteSets && !settings.fakeDnsEnabled) return
@@ -157,11 +152,6 @@ object SingBoxConfigBuilder {
             }
     }
 
-    /**
-     * Merge Tornex routing preferences into an imported sing-box configuration.
-     * Existing custom rules remain after Tornex's app/domain/LAN rules so the UI
-     * preferences have deterministic priority. A TUN inbound is mandatory.
-     */
     private fun applyRoutingToCustomConfig(config: JSONObject, settings: AppSettings): JSONObject {
         val outbounds = config.optJSONArray("outbounds")
         require(outbounds != null && outbounds.length() > 0 &&
@@ -185,15 +175,11 @@ object SingBoxConfigBuilder {
             }
         }
         tunInbounds.forEach { inbound ->
-            // Android needs both address families configured so route capture does not
-            // silently leave one family outside the TUN when an imported config is partial.
             ensureDualStackTunAddresses(inbound)
-            // App-level interface settings are authoritative, just like MTU and package routing.
             validateTunCidr(settings.tunIpv4Cidr, 4)
             validateTunCidr(settings.tunIpv6Cidr, 16)
             inbound.put("address", JSONArray().put(settings.tunIpv4Cidr).put(settings.tunIpv6Cidr))
             inbound.put("mtu", settings.mtu)
-            // Android package filters are supported on TUN only with auto_route.
             inbound.put("auto_route", true)
             inbound.put("dns_mode", "hijack")
             when (mode) {
@@ -202,7 +188,6 @@ object SingBoxConfigBuilder {
                     inbound.remove("exclude_package")
                 }
                 RoutingPolicyCompiler.MODE_INCLUDE -> {
-                    // The Tornex include-list is authoritative; avoid a second stale exclude-list.
                     inbound.remove("exclude_package")
                     val existing = inbound.optJSONArray("include_package")
                     val allowed = if (existing == null) packages else {
@@ -243,8 +228,6 @@ object SingBoxConfigBuilder {
                 .any { it.optString("tag") == tag && it.optString("type").isNotBlank() }
             return outboundMatch || endpointMatch
         }
-        // Reject explicitly disabled certificate verification on imported proxy endpoints.
-        // Silently upgrading it could break servers, while accepting it would permit MITM.
         for (collection in listOf(outbounds, endpoints)) {
             for (index in 0 until collection.length()) {
                 val entry = collection.optJSONObject(index) ?: continue
@@ -265,8 +248,6 @@ object SingBoxConfigBuilder {
                 ?.optString("tag")?.takeIf { it.isNotBlank() }
             ?: throw IllegalArgumentException("В custom JSON не найден исходящий VPN outbound или endpoint")
 
-        // Add an active URL-test group around a plain proxy outbound. Existing selector/urltest
-        // groups and WireGuard endpoints are preserved without being rewritten.
         val finalOutbound = (0 until outbounds.length()).mapNotNull { outbounds.optJSONObject(it) }
             .firstOrNull { it.optString("tag") == finalTag }
         val finalType = finalOutbound?.optString("type")?.lowercase().orEmpty()
@@ -300,12 +281,10 @@ object SingBoxConfigBuilder {
                     is JSONArray -> value.length() > 0
                     is JSONObject -> value.length() > 0
                     is String -> value.isNotBlank()
-                    else -> true // Boolean and numeric matchers are meaningful even when false/zero.
+                    else -> true 
                 }
             }
             if (hasDirectMatcher) return true
-            // sing-box logical rules nest matcher objects in `rules`; an empty logical
-            // array must not be mistaken for a condition that makes `direct` safe.
             val nested = rule.optJSONArray("rules") ?: return false
             return (0 until nested.length()).any { index ->
                 nested.optJSONObject(index)?.let(::hasRoutingMatcher) == true
@@ -363,13 +342,9 @@ object SingBoxConfigBuilder {
             }
             route.put("rule_set", mergedRuleSets)
         }
-        // User-selected multiplexing and TLS record fragmentation are applied only to
-        // compatible proxy outbounds; no TLS is silently enabled on plaintext profiles.
         for (index in 0 until outbounds.length()) {
             outbounds.optJSONObject(index)?.let { applyAdvancedOutboundOptions(it, settings) }
         }
-        // An imported `final: direct` would quietly bypass the VPN for every unmatched
-        // connection. Preserve explicit custom rules, but make the default fail-closed.
         route.put("final", finalTag)
         route.put("auto_detect_interface", true)
         addLocalProxyInbounds(inbounds, settings)
@@ -379,10 +354,6 @@ object SingBoxConfigBuilder {
         return config
     }
 
-    /**
-     * Add missing TUN address families to custom sing-box configs and reject malformed CIDRs.
-     * Numeric parsing is deliberately local-only: malformed values must never trigger DNS.
-     */
     private fun ensureDualStackTunAddresses(inbound: JSONObject) {
         val configured = inbound.opt("address")
         require(configured == null || configured is JSONArray) {
@@ -422,11 +393,6 @@ object SingBoxConfigBuilder {
         inbound.put("address", JSONArray(addresses))
     }
 
-    /**
-     * Imported JSON must not retain plaintext external DNS transports. Remote resolvers
-     * are sent through the selected VPN outbound; a DoT bootstrap resolver is used only
-     * for resolving the proxy endpoint before the tunnel exists.
-     */
     private fun applyEncryptedDnsToCustomConfig(
         config: JSONObject,
         finalTag: String,
@@ -494,9 +460,6 @@ object SingBoxConfigBuilder {
         servers.put(bootstrapDnsServer(settings, bootstrapTag))
 
         if (settings.useImportedJsonDns) {
-            // In this mode the imported JSON is authoritative: preserve its resolver list,
-            // DNS rules and strategy. We add only a bootstrap resolver required to resolve
-            // the selected proxy endpoint before the tunnel is established.
             require(servers.length() > 1) {
                 "Включено «Использовать DNS из JSON», но импортированный JSON не содержит dns.servers"
             }
@@ -542,8 +505,6 @@ object SingBoxConfigBuilder {
     }
 
     private fun applyAdvancedOutboundOptions(outbound: JSONObject, settings: AppSettings) {
-        // Multiplexing belongs to proxy outbounds only; applying it to direct,
-        // block, DNS or selector outbounds creates invalid/meaningless config.
         val type = outbound.optString("type")
         if (type in setOf("direct", "block", "dns", "selector", "urltest")) return
         if (settings.multiplexEnabled) {
@@ -567,8 +528,6 @@ object SingBoxConfigBuilder {
         if (settings.tlsRecordFragment) {
             val tls = outbound.optJSONObject("tls")
             if (tls != null && tls.optBoolean("enabled", false)) {
-                // sing-box TLS fragmentation modes are mutually exclusive in Tornex UI:
-                // hello fragments the handshake, record fragments TLS records.
                 tls.put("fragment", settings.tlsFragmentMode == "hello")
                     .put("record_fragment", settings.tlsFragmentMode == "record")
                     .put("fragment_fallback_delay", "${settings.tlsFragmentFallbackDelayMillis}ms")
@@ -630,7 +589,6 @@ object SingBoxConfigBuilder {
             .put("server", address)
             .put("server_port", 853)
             .put("tls", JSONObject().put("enabled", true).put("server_name", settings.bootstrapDnsServerName))
-        // Deliberately omit a detour to built-in direct: this resolver uses a numeric IP.
     }
 
     private fun remoteDnsServer(settings: AppSettings, detourTag: String, tag: String = DNS_TAG): JSONObject {
@@ -808,7 +766,6 @@ object SingBoxConfigBuilder {
         return result
     }
 
-    /** Supports both SIP002 links and legacy links with a fully Base64-encoded authority. */
     private fun parseShadowsocksUri(raw: String): URI {
         val body = raw.removePrefix("ss://")
         val fragment = body.substringAfter('#', "").let { if (it.isNotBlank()) "#$it" else "" }
@@ -944,7 +901,6 @@ object SingBoxConfigBuilder {
             require(shortId.length <= 16 && shortId.length % 2 == 0 && shortId.all { it in '0'..'9' || it.lowercaseChar() in 'a'..'f' }) {
                 "Некорректный Reality shortId: ожидается до 16 шестнадцатеричных символов"
             }
-            // sing-box accepts an empty short_id; it is a valid Reality value.
             tls.put("reality", JSONObject().put("enabled", true).put("public_key", publicKey).put("short_id", shortId.lowercase()))
         }
         target.put("tls", tls)
@@ -985,7 +941,6 @@ object SingBoxConfigBuilder {
     }
 
     private fun decode(value: String): String = try {
-        // A literal '+' is valid in URI user-info; URLDecoder would otherwise turn it into a space.
         URLDecoder.decode(value.replace("+", "%2B"), StandardCharsets.UTF_8.name())
     } catch (_: Exception) {
         value

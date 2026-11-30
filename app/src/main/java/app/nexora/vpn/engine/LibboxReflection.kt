@@ -4,14 +4,6 @@ import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 
-/**
- * gomobile generates package-private proxy classes (e.g. `Libbox$proxyTunOptions`,
- * `Libbox$proxyStringIterator`, `Libbox$proxyInterfaceUpdateListener`) for Go values that
- * implement public interfaces. Calling `target.javaClass.methods[..].invoke(..)` on them from
- * another package fails with IllegalAccessException, which previously prevented the TUN from
- * ever being created. This helper resolves the method on a public interface first and falls
- * back to setAccessible(true).
- */
 internal object LibboxReflection {
     fun boxed(type: Class<*>): Class<*> = when (type) {
         java.lang.Boolean.TYPE -> java.lang.Boolean::class.java
@@ -64,7 +56,6 @@ internal object LibboxReflection {
         return fallback
     }
 
-    /** Invokes the first matching method; throws IllegalStateException when absent. */
     fun invoke(target: Any, names: List<String>, vararg args: Any?, ignoreCase: Boolean = false): Any? {
         val method = findMethod(target, names, args, ignoreCase)
             ?: throw IllegalStateException("В libbox отсутствует метод ${names.first()}")
@@ -75,7 +66,6 @@ internal object LibboxReflection {
         }
     }
 
-    /** Like [invoke] but returns null instead of throwing when the method does not exist. */
     fun invokeOrNull(target: Any, names: List<String>, vararg args: Any?): Any? {
         val method = findMethod(target, names, args) ?: return null
         return try {

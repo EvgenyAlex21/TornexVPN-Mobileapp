@@ -3,7 +3,6 @@ package app.tornex.vpn.engine.config
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Shared sing-box URL-test group for generated proxy configurations. */
 internal object VpnLatencyConfig {
     const val GROUP_TAG = "tornex-urltest"
     const val PROXY_TAG = "proxy"

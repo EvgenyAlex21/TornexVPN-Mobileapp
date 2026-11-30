@@ -31,10 +31,6 @@ import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
-/**
- * Android VPN foreground service. TUN_READY confirms creation of a system TUN only;
- * it does not claim successful server authentication or end-to-end traffic.
- */
 class TornexVpnService : VpnService() {
     private val worker: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "Tornex-VPN-Engine").apply { isDaemon = true }
@@ -52,7 +48,6 @@ class TornexVpnService : VpnService() {
     @Volatile private var activeAttemptId: Long? = null
     @Volatile private var runtime: LibboxCommandRuntime? = null
     @Volatile private var lastConfig: String? = null
-    /** Kept only in memory while this service is alive; it is regenerated from the encrypted vault after process death. */
     @Volatile private var reconnectConfig: String? = null
     @Volatile private var autoReconnectEnabled = true
     @Volatile private var userRequestedStop = false
@@ -74,7 +69,7 @@ class TornexVpnService : VpnService() {
         when (intent?.action) {
             ACTION_STOP -> {
                 userRequestedStop = true
-                activeAttemptId = null // Interrupt the startup TUN wait before the worker processes teardown.
+                activeAttemptId = null 
                 cancelPendingReconnect(clearSavedConfig = true)
                 worker.execute { stopEngine(STATE_DISCONNECTED, "VPN отключён пользователем", stopService = true) }
                 return START_NOT_STICKY
@@ -140,7 +135,7 @@ class TornexVpnService : VpnService() {
                     val configName = configFileForCleanup
                         ?: throw IllegalArgumentException("Временная конфигурация VPN отсутствует")
                     worker.execute { startEngine(configName, startId, attemptId) }
-                    configFileForCleanup = null // The worker now owns and consumes this one-shot file.
+                    configFileForCleanup = null 
                 } catch (error: Exception) {
                     configFileForCleanup?.let { VpnConfigFile.delete(this, it) }
                     connectionLifecycle.onFailure(attemptId, safeUserError(error))
@@ -151,13 +146,10 @@ class TornexVpnService : VpnService() {
                     stopSelfResult(startId)
                     return START_NOT_STICKY
                 }
-                // The system can recreate a sticky service after process death. Recovery is
-                // allowed only when the encrypted vault still requests auto-reconnect.
                 return START_STICKY
             }
             null -> {
                 if (restoreAfterProcessRestart(startId)) return START_STICKY
-                // A sticky restart must still call startForeground in time, or Android kills the app.
                 runCatching { ensureNotificationChannel(); promoteToForeground("Tornex VPN"); stopForeground(STOP_FOREGROUND_REMOVE) }
                 stopSelfResult(startId)
                 return START_NOT_STICKY
@@ -183,7 +175,6 @@ class TornexVpnService : VpnService() {
         }
     }
 
-    /** Starts libbox from an already validated, in-memory config (used for bounded retries). */
     private fun startEngineWithConfig(config: String, startId: Int, attemptId: Long) {
         try {
             check(runtime == null) { "VPN-сервис уже запущен" }
@@ -213,7 +204,6 @@ class TornexVpnService : VpnService() {
             runtime = instance
             instance.start(config)
 
-            // startOrReloadService can dispatch OpenTun during service startup; never fake success if it did not.
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(TUN_WAIT_SECONDS)
             while (System.nanoTime() < deadline) {
                 if (activeAttemptId != attemptId) throw IllegalStateException("Попытка запуска VPN была отменена")
@@ -240,7 +230,7 @@ class TornexVpnService : VpnService() {
     }
 
     private fun handleStartFailure(error: Throwable, attemptId: Long) {
-        if (activeAttemptId != attemptId) return // Ignore stale callbacks from an older retry.
+        if (activeAttemptId != attemptId) return 
         val message = safeUserError(error)
         activeAttemptId = null
         connectionLifecycle.onFailure(attemptId, message)
@@ -339,8 +329,6 @@ class TornexVpnService : VpnService() {
 
     private fun restoreAfterProcessRestart(startId: Int): Boolean {
         val preferences = getSharedPreferences(PREFERENCES, MODE_PRIVATE)
-        // Android Always-on is the authoritative startup trigger after reboot. Otherwise
-        // only restore a VPN that had been active and whose in-app reconnect option is on.
         val systemAlwaysOn = isAndroidAlwaysOnConfigured()
         val shouldResume = systemAlwaysOn || (preferences.getBoolean(PREF_WAS_ACTIVE, false) &&
             preferences.getBoolean(PREF_AUTO_RECONNECT, true))
@@ -399,7 +387,7 @@ class TornexVpnService : VpnService() {
 
     private fun stopEngine(state: String, message: String, stopService: Boolean) {
         val attemptId = activeAttemptId
-        activeAttemptId = null // Prevent close() callbacks from being interpreted as an unexpected stop.
+        activeAttemptId = null 
         val stopAttemptId = if (state == STATE_DISCONNECTED) connectionLifecycle.beginStop() else null
         if (state == STATE_FAILED && attemptId != null) connectionLifecycle.onFailure(attemptId, message)
 
@@ -418,10 +406,6 @@ class TornexVpnService : VpnService() {
         }
     }
 
-    /**
-     * Samples Android's per-UID byte counters once per second while TUN is ready.
-     * This is a useful live estimate, not a pure tunnel counter: app control traffic may be included.
-     */
     private fun startTrafficMonitor() {
         stopTrafficMonitor()
         nativeTrafficAvailable = false
@@ -594,7 +578,6 @@ class TornexVpnService : VpnService() {
         return if (deviceLimit) base else "$base\n${technicalDetail(error)}"
     }
 
-    /** Root cause for diagnostics, with URLs, UUIDs and long tokens removed so no secrets reach the UI. */
     private fun technicalDetail(error: Throwable): String {
         val root = generateSequence(error) { it.cause }.take(8).last()
         val text = (root.message ?: "").take(200)
@@ -609,17 +592,11 @@ class TornexVpnService : VpnService() {
         val notification = buildNotification(text)
         if (Build.VERSION.SDK_INT >= 34) {
             try {
-                // Android permits this type for VPN apps once the OS recognizes an active VPN.
                 ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED)
             } catch (error: RuntimeException) {
-                // Android may throw ForegroundServiceTypeNotAllowedException for SYSTEM_EXEMPTED
-                // before the OS recognizes this service as an active VPN. Some SDK stubs do not
-                // expose that concrete exception, so match its platform class name without linking
-                // against an unavailable symbol. Do not mask unrelated startForeground failures.
                 if (error.javaClass.name != "android.app.ForegroundServiceTypeNotAllowedException") {
                     throw error
                 }
-                // The fallback is declared in the manifest together with its special-use subtype.
                 ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
             }
         } else {
@@ -725,7 +702,7 @@ class TornexVpnService : VpnService() {
         const val STATE_STARTING = "STARTING"
         const val STATE_TUN_READY = VpnRuntimeStatus.TUN_READY
         @Deprecated("TUN creation is not proof of remote connectivity; use STATE_TUN_READY")
-        const val STATE_CONNECTED = "CONNECTED" // Legacy state value, normalized on read.
+        const val STATE_CONNECTED = "CONNECTED"
         const val STATE_FAILED = "FAILED"
         const val PREFERENCES = "vpn_runtime_state"
         const val PREF_STATE = "state"

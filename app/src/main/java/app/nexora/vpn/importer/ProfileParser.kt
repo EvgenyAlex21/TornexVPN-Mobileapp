@@ -9,7 +9,6 @@ import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.util.Base64
 
-/** Parser for common share-link formats. Raw input is kept only in the encrypted vault. */
 object ProfileParser {
     private const val MAX_IMPORTED_PROFILES = 2_000
     private val supportedSchemes = setOf("vless", "vmess", "trojan", "ss", "socks", "socks5", "hy2", "hysteria2", "tuic", "anytls")
@@ -254,7 +253,6 @@ object ProfileParser {
     }
 
     private fun decodeBase64(value: String): ByteArray? {
-        // Subscription bodies are often wrapped across lines; strip whitespace and accept URL-safe alphabet.
         val clean = value.filterNot { it.isWhitespace() }.trimEnd('=')
         if (clean.isEmpty()) return null
         val padded = clean.replace('-', '+').replace('_', '/') + "=".repeat((4 - clean.length % 4) % 4)

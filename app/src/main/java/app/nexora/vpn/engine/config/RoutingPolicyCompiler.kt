@@ -6,11 +6,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.IDN
 
-/**
- * Compiles the persisted app/domain routing policy to sing-box 1.14 route rules.
- * These are configuration rules only: they take effect after a compatible native core
- * is bundled, validated and connected to Android's VPN platform interface.
- */
 object RoutingPolicyCompiler {
     const val MODE_ALL = "all"
     const val MODE_INCLUDE = "include"
@@ -35,8 +30,6 @@ object RoutingPolicyCompiler {
         require(enabledRuleSets.size <= 20) { "Можно включить не более 20 удалённых rule-set" }
         val rules = JSONArray()
 
-        // Domain rules rely on SNI / HTTP Host extraction. The sniff action must run
-        // before any rule that matches domain fields.
         val hasDomainMatchers = directDomains.isNotEmpty() || blockedDomains.isNotEmpty() ||
             effectiveRouteRules(settings).any { it.domains.isNotEmpty() }
         if (settings.sniffingEnabled && (hasDomainMatchers || settings.quicMode != "proxy")) {
@@ -104,8 +97,6 @@ object RoutingPolicyCompiler {
             )
         }
 
-        // TUN include_package already limits capture to the selected apps.
-        // Their default route must therefore be the VPN outbound, never direct.
         val result = JSONObject().put("rules", rules).put("final", finalOutbound)
         val ruleSets = JSONArray()
         enabledRuleSets.forEach { item ->
@@ -116,8 +107,6 @@ object RoutingPolicyCompiler {
                     .put("format", item.format)
                     .put("url", item.url)
                     .put("update_interval", "1d")
-                    // Sing-box 1.14 deprecates the implicit HTTP client used by
-                    // remote rule sets. Bind downloads to the selected VPN outbound.
                     .put("http_client", JSONObject().put("detour", ruleSetDownloadDetour))
             )
         }
@@ -150,7 +139,6 @@ object RoutingPolicyCompiler {
             )
             else -> emptyList()
         }
-        // Built-in preset rules are prepended; user rules retain their order afterwards.
         return preset + settings.routeRules
     }
 
@@ -234,7 +222,6 @@ object RoutingPolicyCompiler {
         require(prefix in 0..max) { "Некорректная маска CIDR: $value" }
     }
 
-    /** Parses one domain per line; wildcard prefixes are stored as suffix matches. */
     fun parseDomainLines(text: String): List<String> {
         val raw = text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
         require(raw.size <= 200) { "Можно добавить не более 200 доменов в один список" }

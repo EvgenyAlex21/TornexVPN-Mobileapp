@@ -35,12 +35,6 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
-/**
- * Runtime adapter for libbox 1.14.x's gomobile PlatformInterface.
- * Reflection is deliberate: it keeps JVM-only tests independent from the AAR while
- * still creating proxies for the exact generated interfaces supplied by libbox.
- * Unsupported optional platform features fail explicitly instead of pretending success.
- */
 internal class AndroidLibboxPlatform(private val service: VpnService) {
     private val context: Context = service.applicationContext
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
@@ -96,7 +90,6 @@ internal class AndroidLibboxPlatform(private val service: VpnService) {
             "underNetworkExtension", "includeAllNetworks", "usePlatformShell", "usePlatformBridge" -> false
             "readWIFIState" -> null
             "clearDNSCache" -> {
-                // Android does not expose a public per-network DNS cache flush API.
                 null
             }
             "registerMyInterface" -> {
@@ -139,7 +132,6 @@ internal class AndroidLibboxPlatform(private val service: VpnService) {
         val physicalNetwork = findUnderlyingNetwork()
         val physicalCapabilities = physicalNetwork?.let { connectivity.getNetworkCapabilities(it) }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            // Reflect the actual uplink billing state; do not mark cellular as unmetered.
             builder.setMetered(physicalCapabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) != true)
         }
         service.setUnderlyingNetworks(physicalNetwork?.let { arrayOf(it) })
@@ -244,8 +236,6 @@ internal class AndroidLibboxPlatform(private val service: VpnService) {
             if (uid < 0) return null
             ownerClass.getDeclaredConstructor().newInstance().also { setBean(it, "userId", uid) }
         } else {
-            // Older Android releases do not expose ConnectivityManager.getConnectionOwnerUid.
-            // Fall back to the native helper when the selected libbox build provides it.
             val libbox = Class.forName("io.nekohasekai.libbox.Libbox")
             val finder = libbox.methods.firstOrNull { it.name == "findConnectionOwner" && it.parameterCount == 5 }
                 ?: return null
@@ -291,8 +281,6 @@ internal class AndroidLibboxPlatform(private val service: VpnService) {
 
     private fun notifyNetwork(listener: Any, network: Network) {
         val caps = runCatching { connectivity.getNetworkCapabilities(network) }.getOrNull()
-        // Never treat the VPN network itself as the physical uplink: doing so can loop
-        // bootstrap DNS and protected outbound sockets back into the tunnel.
         if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) return
         underlyingNetwork.set(network)
         runCatching { service.setUnderlyingNetworks(arrayOf(network)) }
@@ -309,7 +297,7 @@ internal class AndroidLibboxPlatform(private val service: VpnService) {
     private fun localDnsTransport(returnType: Class<*>): Any {
         return Proxy.newProxyInstance(returnType.classLoader, arrayOf(returnType)) { proxy, method, args ->
             when (method.name) {
-                "raw" -> false // use the platform resolver; raw DNS packet exchange is not enabled
+                "raw" -> false 
                 "lookup" -> {
                     val exchangeContext = args?.getOrNull(0) ?: error("DNS ExchangeContext отсутствует")
                     val network = args.getOrNull(1)?.toString().orEmpty().lowercase()
@@ -392,7 +380,6 @@ internal class AndroidLibboxPlatform(private val service: VpnService) {
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
-            // Custom libbox notifications are optional; the foreground-service notification remains active.
             Log.i(TAG, "Libbox notification suppressed: POST_NOTIFICATIONS permission not granted")
             return
         }
@@ -584,6 +571,6 @@ internal class AndroidLibboxPlatform(private val service: VpnService) {
 
     companion object {
         private const val TAG = "TornexLibboxPlatform"
-        private const val INTERFACE_TYPE_OTHER = 3 // Libbox.InterfaceTypeOther
+        private const val INTERFACE_TYPE_OTHER = 3 
     }
 }

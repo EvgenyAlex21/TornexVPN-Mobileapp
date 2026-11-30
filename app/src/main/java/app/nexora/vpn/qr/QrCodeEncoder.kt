@@ -8,7 +8,6 @@ import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import java.nio.charset.StandardCharsets
 import java.util.EnumMap
 
-/** Creates a QR bitmap for a single profile payload. Payloads are intentionally bounded. */
 object QrCodeEncoder {
     const val MAX_PAYLOAD_BYTES = 1_800
 

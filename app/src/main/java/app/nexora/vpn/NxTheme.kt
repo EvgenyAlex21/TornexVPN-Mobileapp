@@ -19,7 +19,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 
-/** Tornex design tokens: near-black canvas, violet→cyan brand gradient, soft bordered surfaces. */
 internal object Nx {
     var Bg = Color(0xFF07080D)
     var Surface = Color(0xFF11131C)

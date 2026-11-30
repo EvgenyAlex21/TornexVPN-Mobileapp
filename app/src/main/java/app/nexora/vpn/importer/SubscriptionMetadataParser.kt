@@ -3,7 +3,6 @@ package app.tornex.vpn.importer
 import app.tornex.vpn.data.SubscriptionUsage
 import java.net.URI
 
-/** Parses common Xray/Hiddify/v2ray subscription response headers. */
 object SubscriptionMetadataParser {
     fun parseUsage(header: String?, fetchedAtMillis: Long = System.currentTimeMillis()): SubscriptionUsage? {
         if (header.isNullOrBlank()) return null

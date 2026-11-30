@@ -16,10 +16,6 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-/**
- * Encrypts the complete local vault with an AES-256 key held by Android Keystore.
- * The ciphertext is stored in noBackupFilesDir and excluded from Android backup.
- */
 class EncryptedProfileStore(private val directory: File) {
     private val vaultFile = File(directory, "tornex-vault.bin")
     private val alias = "tornex.vault.aes.v1"
@@ -30,8 +26,6 @@ class EncryptedProfileStore(private val directory: File) {
         private const val MAX_NODES = 2_000
         private const val MAX_SUBSCRIPTIONS = 200
         private const val MAX_NODE_CONFIG_BYTES = 1_048_576
-        // The on-device vault may exceed the portable backup cap. Keep enough headroom
-        // for existing larger local libraries while retaining a strict memory bound.
         private const val MAX_VAULT_PLAINTEXT_BYTES = 16 * 1024 * 1024
         private const val MAX_VAULT_FILE_BYTES = MAX_VAULT_PLAINTEXT_BYTES + 64
     }
@@ -57,11 +51,9 @@ class EncryptedProfileStore(private val directory: File) {
         }
     }
 
-    /** Returns the current logical vault content for wrapping in EncryptedBackup. */
     @Synchronized
     fun exportSnapshotForBackup(): ByteArray = encodeSnapshot(load()).toByteArray(StandardCharsets.UTF_8)
 
-    /** Validates the complete backup payload before atomically replacing the current vault. */
     @Synchronized
     fun restoreSnapshotFromBackup(plaintext: ByteArray): AppSnapshot {
         require(plaintext.isNotEmpty() && plaintext.size <= EncryptedBackup.MAX_PLAINTEXT_BYTES) {
@@ -289,8 +281,6 @@ class EncryptedProfileStore(private val directory: File) {
         require((snapshot.settings.directDomains + snapshot.settings.blockedDomains).all { it.length in 1..253 }) {
             "В настройках маршрутизации найден слишком длинный домен"
         }
-        // Bound aggregate input before constructing the JSON document. A valid per-profile
-        // limit alone would still allow thousands of large configs to exhaust app memory.
         val estimatedBytes = snapshot.nodes.sumOf { node ->
             node.rawConfig.toByteArray(StandardCharsets.UTF_8).size.toLong() +
                 node.name.length + node.protocol.length + node.host.length + node.id.length + 128L

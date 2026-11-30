@@ -8,7 +8,6 @@ import java.lang.reflect.InvocationHandler
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Proxy
 
-/** Owns a libbox CommandServer instance and the Android PlatformInterface proxy. */
 internal data class LibboxTrafficStats(
     val available: Boolean,
     val uploadBytesPerSecond: Long,
@@ -17,7 +16,6 @@ internal data class LibboxTrafficStats(
     val downloadTotalBytes: Long
 )
 
-/** Per-outbound traffic attributed from libbox connection snapshots, not inferred from UID totals. */
 internal data class LibboxTrafficBreakdown(
     val proxyUploadBytes: Long,
     val proxyDownloadBytes: Long,
@@ -83,8 +81,6 @@ internal class LibboxCommandRuntime(
         val overrideType = Class.forName("io.nekohasekai.libbox.OverrideOptions", true, loader)
         val overrides = overrideType.getDeclaredConstructor().newInstance()
         invoke(server, "startOrReloadService", config, overrides)
-        // Subscribe to sing-box's own traffic manager. Android UID counters remain a
-        // fallback only for builds where the gomobile command client is unavailable.
         startStatsClient(loader)
     }
 
@@ -188,7 +184,7 @@ internal class LibboxCommandRuntime(
                         args?.firstOrNull()?.let { events -> runCatching { readConnectionEvents(events, connectionClosedEventType) } }
                         null
                     }
-                    else -> null // Other command streams are intentionally not subscribed.
+                    else -> null 
                 }
             }
             val constructor = clientType.constructors.firstOrNull { candidate ->
@@ -198,20 +194,15 @@ internal class LibboxCommandRuntime(
             } ?: throw IllegalStateException("libbox не экспортирует CommandClient(handler, options)")
             val client = constructor.newInstance(handler, options)
             invoke(client, "connect")
-            // Trigger an initial URL test. The urltest outbound also refreshes on its configured
-            // interval while selected; this is HTTP reachability latency through the proxy,
-            // not ICMP ping and not proof that every remote destination is reachable.
             runCatching { invoke(client, "urlTest", VpnLatencyConfig.GROUP_TAG) }
             statsHandlerProxy = handler
             statsClient = client
         }.onFailure {
-            // Do not fail a VPN connection just because optional live statistics are unavailable.
             onTraffic(null)
             onTrafficBreakdown(null)
         }
     }
 
-    /** Consume libbox per-connection snapshots and accumulate their counter deltas by outbound. */
     private fun readConnectionEvents(events: Any, closedEventType: Int?) {
         fun noArg(target: Any, vararg names: String): Any? {
             val method = LibboxReflection.findMethod(target, names.toList(), emptyArray(), ignoreCase = true) ?: return null
@@ -263,11 +254,9 @@ internal class LibboxCommandRuntime(
                         }
                     }
                     if (route != previous.route && route in setOf("direct", "proxy")) {
-                        // Route changes are rare for a connection; assign only future bytes to the new route.
                         connectionTrafficById[id] = ConnectionTrafficSnapshot(route, upload, download)
                     }
                 } else {
-                    // A first snapshot may already carry bytes when the CommandClient attaches.
                     when (route) {
                         "direct" -> {
                             directUploadBytes = saturatingAdd(directUploadBytes, upload)
@@ -314,7 +303,6 @@ internal class LibboxCommandRuntime(
             while (runCatching { hasItem.invoke(items) as? Boolean ?: false }.getOrDefault(false)) {
                 val item = runCatching { nextItem.invoke(items) }.getOrNull() ?: continue
                 val delay = readOptionalLong(item, "urlTestDelay", "URLTestDelay")
-                // libbox uses a negative delay for an unsuccessful test.
                 if (delay != null && delay >= 0L && readString(item, "tag", "Tag").isNotBlank()) return delay
             }
             return null
@@ -356,8 +344,8 @@ internal class LibboxCommandRuntime(
             "getSystemProxyStatus" -> newDisabledSystemProxyStatus(method.returnType.classLoader)
             "setSystemProxyEnabled" -> throw UnsupportedOperationException("Изменение системного HTTP proxy не поддерживается")
             "triggerNativeCrash" -> throw UnsupportedOperationException("Native crash trigger is disabled in production builds")
-            "writeDebugMessage" -> null // do not persist native logs that could include credentials
-            "connectSSHAgent" -> -1 // SSH agent is intentionally unavailable in this Android build.
+            "writeDebugMessage" -> null
+            "connectSSHAgent" -> -1 
             else -> throw UnsupportedOperationException("Неизвестный callback CommandServer: ${method.name}")
         }
     }

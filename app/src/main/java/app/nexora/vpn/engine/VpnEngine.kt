@@ -3,10 +3,6 @@ package app.tornex.vpn.engine
 import app.tornex.vpn.data.NodeProfile
 import kotlinx.coroutines.flow.StateFlow
 
-/**
- * Boundary between the application and a native VPN implementation.
- * Implementations must publish CONNECTED only after the native tunnel is live.
- */
 interface VpnEngine {
     val state: StateFlow<TunnelState>
     suspend fun connect(profile: NodeProfile)
@@ -21,7 +17,6 @@ sealed interface TunnelState {
     data class Failed(val userMessage: String) : TunnelState
 }
 
-/** Explicit fail-closed adapter used until sing-box/libbox is integrated. */
 class MissingVpnEngine : VpnEngine {
     private val mutableState = kotlinx.coroutines.flow.MutableStateFlow<TunnelState>(
         TunnelState.Failed("VPN-ядро не встроено в эту сборку")

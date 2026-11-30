@@ -12,7 +12,6 @@ import javax.net.ssl.HostnameVerifier
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
 
-/** HTTPS-only subscription loader with bounded redirects, timeouts and response size. */
 data class FetchedSubscription(
     val body: String,
     val usage: SubscriptionUsage?,
@@ -23,7 +22,6 @@ object SubscriptionFetcher {
     private const val MAX_BYTES = 1_500_000
     private const val MAX_REDIRECTS = 3
 
-    /** Backwards-compatible body-only helper. */
     fun fetch(urlText: String, allowInsecureTls: Boolean = false): String = fetchWithMetadata(urlText, allowInsecureTls).body
 
     fun fetchWithMetadata(
@@ -53,7 +51,6 @@ object SubscriptionFetcher {
                 connection.setRequestProperty("Accept", "text/plain, application/json, */*")
                 connection.setRequestProperty("Accept-Encoding", "identity")
                 connection.setRequestProperty("User-Agent", safeUserAgent)
-                // HWID is deliberately opt-in and never forwarded across a host-changing redirect.
                 if (!hwidCookie.isNullOrBlank() && current.host.equals(originalHost, ignoreCase = true)) {
                     val safeCookie = hwidCookie.replace(Regex("[\\r\\n;]"), "").take(160)
                     if (safeCookie.isNotBlank()) connection.setRequestProperty("Cookie", safeCookie)
@@ -104,7 +101,6 @@ object SubscriptionFetcher {
         }
         throw IllegalArgumentException("Не удалось загрузить подписку")
     }
-    /** Explicit opt-in only: trust-all is applied to this connection, never JVM-global defaults. */
     private fun configureInsecureTlsForThisConnection(connection: HttpsURLConnection) {
         val trustManager = object : X509TrustManager {
             override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()

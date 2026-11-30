@@ -3,17 +3,11 @@ package app.tornex.vpn.engine
 import java.lang.reflect.InvocationTargetException
 import java.nio.charset.StandardCharsets
 
-/** Result of native sing-box configuration validation. */
 data class LibboxValidationResult(
     val coreVersion: String,
     val configBytes: Int
 )
 
-/**
- * Calls the generated gomobile API shipped by com.github.singbox-android:libbox.
- * Reflection keeps pure JVM unit tests independent from Android JNI loading; on a
- * device the class and native method are resolved from the pinned AAR.
- */
 object LibboxConfigValidator {
     const val MAX_CONFIG_BYTES = 1024 * 1024
     private const val LIBBOX_CLASS = "io.nekohasekai.libbox.Libbox"
@@ -33,7 +27,6 @@ object LibboxConfigValidator {
         try {
             checkMethod.invoke(null, content)
         } catch (error: InvocationTargetException) {
-            // Avoid surfacing native parser errors that can echo UUIDs, passwords or keys.
             throw IllegalArgumentException(
                 "Ядро sing-box отклонило конфигурацию. Проверьте параметры узла и правил маршрутизации; детали скрыты, чтобы не раскрыть секреты."
             )

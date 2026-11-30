@@ -4,10 +4,6 @@ import android.content.Context
 import java.io.File
 import java.util.UUID
 
-/** Short-lived hand-off of a generated sing-box config from Activity to the VPN service.
- * Files are kept only in the app-private cache, named by an unguessable UUID, bounded,
- * and deleted after one read (or on permission denial/start failure).
- */
 object VpnConfigFile {
     const val MAX_BYTES = 1024 * 1024
     private val safeName = Regex("^[0-9a-fA-F-]{36}\\.json$")
@@ -58,7 +54,6 @@ object VpnConfigFile {
         }
     }
 
-    /** Remove abandoned one-shot config handoffs left behind by a killed process. */
     private fun pruneExpired(context: Context) {
         runCatching {
             val directory = context.cacheDir.canonicalFile

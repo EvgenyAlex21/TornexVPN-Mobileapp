@@ -43,7 +43,6 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
-/** A bounded, local-only event log. It stores status text, never profile credentials or URLs. */
 internal object TornexEventLog {
     private const val PREFS = "Tornex_event_log"
     private const val KEY = "entries"

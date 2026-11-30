@@ -7,11 +7,6 @@ import java.net.Inet6Address
 import java.net.IDN
 import java.util.Base64
 
-/**
- * Conservative converter for common Xray JSON client configurations.
- * It translates the common VLESS/VMess/Trojan/Shadowsocks/SOCKS outbound subset to sing-box.
- * Unsupported routing semantics and balancers are rejected instead of silently dropped.
- */
 object XrayJsonConfigConverter {
     fun isXray(source: JSONObject): Boolean {
         val outbounds = source.optJSONArray("outbounds") ?: return false

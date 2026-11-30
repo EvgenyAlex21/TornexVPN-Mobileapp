@@ -3,7 +3,6 @@ package app.tornex.vpn.engine
 import java.net.Inet6Address
 import java.net.InetAddress
 
-/** Strict IP-literal parser: hostnames are rejected and never trigger a DNS lookup. */
 object IpLiteralParser {
     private val ipv4Chars = Regex("^[0-9.]+$")
     private val ipv6Chars = Regex("^[0-9a-fA-F:.]+$")
@@ -41,11 +40,9 @@ object IpLiteralParser {
         }.toByteArray()
     }
 
-    /** Parses IPv6 ourselves so IPv4-mapped literals remain 16-byte IPv6 addresses. */
     private fun parseIpv6Bytes(input: String): ByteArray {
         var literal = input
 
-        // An embedded IPv4 address is legal only as the final 32 bits of IPv6.
         if (literal.contains('.')) {
             val lastColon = literal.lastIndexOf(':')
             require(lastColon >= 0) { "Некорректный IPv6-адрес" }

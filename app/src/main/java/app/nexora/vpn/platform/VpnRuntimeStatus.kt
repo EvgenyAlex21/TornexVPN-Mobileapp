@@ -1,10 +1,5 @@
 package app.tornex.vpn.platform
 
-/**
- * Process-aware interpretation of persisted VPN service state.
- * SharedPreferences survive process death, but the TUN descriptor and native runtime do not.
- * A status from a different PID must never be shown as an active tunnel.
- */
 data class VpnRuntimeDisplayState(
     val state: String,
     val message: String

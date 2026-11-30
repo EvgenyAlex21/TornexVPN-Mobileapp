@@ -1,10 +1,5 @@
 package app.tornex.vpn.connection
 
-/**
- * Platform-independent gate for the Android VPN lifecycle.
- * TUN_READY means only that Android supplied a TUN descriptor; it is not proof
- * of remote authentication or successful packet forwarding.
- */
 enum class ConnectionPhase {
     DISCONNECTED,
     AWAITING_PERMISSION,
@@ -29,7 +24,6 @@ class ConnectionStateMachine {
     val status: ConnectionStatus
         @Synchronized get() = current
 
-    /** Starts a new attempt only from an idle or explicitly reset failure state. */
     @Synchronized
     fun beginAttempt(): Long? {
         if (current.phase != ConnectionPhase.DISCONNECTED && current.phase != ConnectionPhase.FAILED) {
@@ -51,7 +45,6 @@ class ConnectionStateMachine {
         return true
     }
 
-    /** Marks readiness only after the native/platform layer confirms a live TUN descriptor. */
     @Synchronized
     fun onNativeTunReady(attemptId: Long, tunEstablished: Boolean): Boolean {
         if (!isCurrent(attemptId, ConnectionPhase.STARTING)) return false

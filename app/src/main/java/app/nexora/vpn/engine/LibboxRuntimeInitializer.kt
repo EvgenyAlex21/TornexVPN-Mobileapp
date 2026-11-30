@@ -5,10 +5,6 @@ import java.io.File
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Modifier
 
-/**
- * Performs libbox process setup once, using app-private directories.
- * This initializes the core runtime only; it does not create a VPN or TUN interface.
- */
 object LibboxRuntimeInitializer {
     private const val LIBBOX_CLASS = "io.nekohasekai.libbox.Libbox"
     private const val OPTIONS_CLASS = "io.nekohasekai.libbox.SetupOptions"
@@ -40,10 +36,7 @@ object LibboxRuntimeInitializer {
             setRequired(options, "setBasePath", baseDir.absolutePath)
             setRequired(options, "setWorkingPath", workingDir.absolutePath)
             setRequired(options, "setTempPath", tempDir.absolutePath)
-            // Keep the command server on a private Unix-domain socket (port 0), never TCP.
-            // Optional fields are applied only when exposed by the resolved gomobile binding.
             setOptional(options, "setCommandServerListenPort", 0)
-            // Same rule as the official sing-box Android client: only Android 8.0/8.1 need the workaround.
             setOptional(options, "setFixAndroidStack", android.os.Build.VERSION.SDK_INT in 26..27)
             setOptional(options, "setLogMaxLines", 300L)
             setOptional(options, "setDebug", false)

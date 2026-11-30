@@ -5,13 +5,7 @@ import app.tornex.vpn.data.NodeProfile
 import app.tornex.vpn.data.SubscriptionProfile
 import app.tornex.vpn.data.SubscriptionUsage
 
-/** Pure snapshot transformations for subscription lifecycle operations. */
 object SubscriptionManager {
-    /**
-     * Replace the nodes belonging to [subscriptionId] after a successful fetch and parse.
-     * Matching raw links retain their local IDs, favourites and added timestamps.
-     * Unchanged selected nodes remain selected when possible.
-     */
     fun mergeRefresh(
         snapshot: AppSnapshot,
         subscriptionId: String,
@@ -65,7 +59,6 @@ object SubscriptionManager {
         )
     }
 
-    /** Remove one node and unlink it from its subscription, if any. */
     fun removeNode(snapshot: AppSnapshot, nodeId: String): AppSnapshot {
         val node = snapshot.nodes.firstOrNull { it.id == nodeId } ?: return snapshot
         val remaining = snapshot.nodes.filterNot { it.id == nodeId }
@@ -78,7 +71,6 @@ object SubscriptionManager {
         return snapshot.copy(nodes = remaining, subscriptions = subscriptions, selectedNodeId = selected)
     }
 
-    /** Remove a subscription and all nodes imported from it. */
     fun removeSubscription(snapshot: AppSnapshot, subscriptionId: String): AppSnapshot {
         if (snapshot.subscriptions.none { it.id == subscriptionId }) return snapshot
         val remaining = snapshot.nodes.filterNot { it.subscriptionId == subscriptionId }

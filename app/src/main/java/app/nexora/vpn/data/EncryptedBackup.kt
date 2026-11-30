@@ -9,12 +9,8 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
-/**
- * Portable, password-encrypted backup container.
- * The passphrase is never stored. Header metadata is authenticated as GCM AAD.
- */
 object EncryptedBackup {
-    private val MAGIC = byteArrayOf(0x4E, 0x58, 0x42, 0x4B, 0x30, 0x30, 0x31, 0x00) // NXBK001\0
+    private val MAGIC = byteArrayOf(0x4E, 0x58, 0x42, 0x4B, 0x30, 0x30, 0x31, 0x00)
     private const val ITERATIONS = 310_000
     private const val MIN_ITERATIONS = 200_000
     private const val MAX_ITERATIONS = 1_000_000

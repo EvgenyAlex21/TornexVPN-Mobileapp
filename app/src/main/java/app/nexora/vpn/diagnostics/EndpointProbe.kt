@@ -9,11 +9,6 @@ import java.net.Socket
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 
-/**
- * A lightweight endpoint reachability check. This is NOT a VPN tunnel test and does not
- * authenticate to the provider. It only resolves the host and, for TCP protocols, opens
- * and immediately closes a TCP socket to the advertised port.
- */
 sealed interface EndpointProbeResult {
     data class TcpReachable(
         val resolvedAddress: String,
@@ -21,14 +16,12 @@ sealed interface EndpointProbeResult {
         val connectMillis: Long
     ) : EndpointProbeResult
 
-    /** UDP has no connection handshake, so a TCP socket test would be misleading. */
     data class DnsResolved(
         val resolvedAddress: String,
         val dnsMillis: Long,
         val note: String = "UDP-порт нельзя достоверно проверить обычным TCP-тестом"
     ) : EndpointProbeResult
 
-    /** Android's system reachability API; it may fall back to TCP when ICMP is unavailable. */
     data class IcmpReachable(val resolvedAddress: String, val elapsedMillis: Long, val systemFallbackPossible: Boolean = true) : EndpointProbeResult
 
     data class Failed(val reason: String) : EndpointProbeResult
@@ -129,11 +122,6 @@ object EndpointProbe {
         }
     }
 
-    /**
-     * Tests an HTTPS endpoint through the device's currently active routing path. When
-     * Tornex's VpnService is active, Android routes this app request through that tunnel.
-     * It does not create temporary tunnels and therefore is not a per-profile proxy ping.
-     */
     fun probeCurrentTunnelHttp(
         urlText: String,
         method: String,
@@ -156,7 +144,6 @@ object EndpointProbe {
                 connection.requestMethod = method
                 connection.connectTimeout = timeoutMillis
                 connection.readTimeout = timeoutMillis
-                // Redirects are rejected: a test URL must not silently switch hosts or schemes.
                 connection.instanceFollowRedirects = false
                 connection.useCaches = false
                 connection.setRequestProperty("Cache-Control", "no-cache, no-store")
@@ -167,8 +154,6 @@ object EndpointProbe {
                 val status = connection.responseCode
                 val elapsed = elapsedMillis(started, System.nanoTime())
                 require(status in 200..299) { "HTTP endpoint вернул статус $status" }
-                // Consume the entity so HttpURLConnection can return a keep-alive socket
-                // to its connection pool for the next same-host request.
                 val body = runCatching { connection.inputStream }.getOrNull()
                 body?.use { stream ->
                     val buffer = ByteArray(4096)
@@ -187,7 +172,6 @@ object EndpointProbe {
         ((endNanos - startNanos).coerceAtLeast(0L) / 1_000_000L)
 }
 
-/** A comparable endpoint latency exists only for a completed TCP handshake. */
 fun EndpointProbeResult.latencyMillisOrNull(): Long? = when (this) {
     is EndpointProbeResult.TcpReachable -> connectMillis
     is EndpointProbeResult.IcmpReachable -> elapsedMillis

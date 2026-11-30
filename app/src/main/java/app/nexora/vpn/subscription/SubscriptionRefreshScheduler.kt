@@ -9,12 +9,10 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import java.util.concurrent.TimeUnit
 
-/** Schedules durable daily refreshes, one per subscription to keep each job bounded. */
 object SubscriptionRefreshScheduler {
     private const val TAG = "tornex-subscription-refresh"
     private const val ID_TAG_PREFIX = "tornex-subscription-id:"
     private const val NAME_PREFIX = "tornex-subscription-refresh-"
-    /** Call from an IO dispatcher: the existing work list is queried synchronously. */
     fun sync(
         context: Context,
         enabled: Boolean,
@@ -36,8 +34,6 @@ object SubscriptionRefreshScheduler {
             .map { it.removePrefix(ID_TAG_PREFIX) }
             .toSet()
 
-        // The UPDATE policy preserves an idempotent schedule and applies a changed interval
-        // without creating parallel jobs for the same subscription.
         (existingIds - desired).forEach { id -> manager.cancelUniqueWork(NAME_PREFIX + id) }
         desired.forEach { id ->
             val interval = (intervalsBySubscription[id] ?: defaultInterval).coerceIn(15, 43800).toLong()

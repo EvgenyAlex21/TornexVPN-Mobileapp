@@ -8,7 +8,6 @@ import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import app.tornex.vpn.MainActivity
 
-/** Quick Settings tile delegates the explicit user action to MainActivity/VpnService. */
 class TornexQuickSettingsTileService : TileService() {
     override fun onStartListening() {
         super.onStartListening()

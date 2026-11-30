@@ -210,7 +210,6 @@ class MainActivity : ComponentActivity() {
                         uri.scheme.equals("incy", true) && host == "routing" -> {
                             val routeAction = uri.pathSegments.firstOrNull()?.lowercase()
                             if (routeAction in setOf("add", "onadd")) {
-                                // Keep embedded '/' characters: standard Base64 may contain them.
                                 val encoded = uri.getQueryParameter("base64")
                                     ?: uri.encodedPath.orEmpty().removePrefix("/").substringAfter('/', "").takeIf { it.isNotBlank() }?.let(android.net.Uri::decode)
                                 decodeIncyPayload(encoded)?.let { payload ->
@@ -260,8 +259,6 @@ class MainActivity : ComponentActivity() {
     private fun decodeIncyPayload(value: String?): String? {
         val encoded = value?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         if (encoded.length > 2_000_000) throw IllegalArgumentException("Слишком большой импортируемый профиль")
-        // The INCY import scheme uses Base64. Also accept already-decoded text for
-        // interoperability with launchers that URL-decode path segments for us.
         val decoded = runCatching {
             val bytes = runCatching { android.util.Base64.decode(encoded, android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP) }
                 .recoverCatching { android.util.Base64.decode(encoded, android.util.Base64.DEFAULT) }
@@ -778,8 +775,6 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
             notifyUser("Хранилище не открыто. Запись отключена, чтобы не перезаписать недоступные данные.")
             return
         }
-        // Keep the UI responsive, but rebase this edit onto the latest vault snapshot under
-        // the process-wide lock so a background subscription refresh cannot be overwritten.
         val base = snapshot
         val revision = snapshotRevision + 1L
         snapshotRevision = revision
@@ -793,8 +788,6 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                     }
                 }
             }.onSuccess { committed ->
-                // A background reload may have updated the UI while this write was in flight.
-                // Update only if no newer local edit has been issued.
                 if (snapshotRevision == revision) snapshot = committed
             }.onFailure { notifyUser("Не удалось сохранить защищённое хранилище: ${it.message}") }
         }
