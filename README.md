@@ -1,4 +1,4 @@
-# Tornex VPN — Android project (prototype 0.7.0)
+# Tornex VPN — Android project (prototype 0.8.0)
 
 Tornex is an original Android client project inspired by the common workflows of HAPP, v2rayTun and INCY: profile import, subscription management, server selection, routing settings and privacy-first local storage. It does not reuse their names, branding or proprietary assets.
 
@@ -18,14 +18,18 @@ Tornex is an original Android client project inspired by the common workflows of
 - Local vault encrypted with AES-256-GCM. The key is generated and retained by Android Keystore; ciphertext is stored in `noBackupFilesDir` and Android backup is disabled.
 - File import through Android's Storage Access Framework.
 - Deep-link intent filters for supported share-link schemes, plus Android Share / Process Text import for text sent from other apps (browsers, messengers and clipboard helpers).
-- Parser and sing-box config-builder unit tests covering protocol conversion, Reality, transports, TUIC/AnyTLS and WireGuard peers, plus export-ready JSON shape.
+- Routing preferences for all apps / selected apps only / selected apps excluded, with launcher-app selection and package-name validation.
+- Direct and Reject domain rules, IDN normalization, wildcard suffix handling and bounded lists; private/LAN bypass configuration.
+- Cloudflare, Google and Quad9 DNS-over-HTTPS presets for generated share-link and WireGuard configs where app DNS is used.
+- Settings saved in AES-GCM vault schema v2 with backward read support for v1. The routing compiler adds current sing-box route-action rules to generated configs from supported share links and WireGuard profiles.
 
 ## Not implemented yet
 
 - Real VPN tunnel / packet forwarding. The Android `VpnService` + sing-box/libbox platform bridge must still be implemented and tested on physical Android devices. The generated JSON is a config artifact only; this project still does not activate a tunnel.
 - AmneziaWG, MTProto and other protocols not listed in the supported import parser. WireGuard config conversion is available, but a working tunnel is not.
 - QR camera scanner and QR code generation.
-- Actual per-app routing, domain/IP rules, DNS routing, Kill Switch, IPv6 leak control, auto-reconnect, Always-on integration, speed tests and real traffic counters. The current Routing screen describes these planned engine-backed functions; it does not pretend they are active.
+- Applying per-app/domain/DNS rules to live device traffic; the current compiler only prepares config JSON and does not apply the rules until the native engine is integrated.
+- Kill Switch, IPv6 leak control, operational auto-reconnect, Always-on integration, speed tests and real traffic counters.
 - Automatic subscription scheduler and server latency probing.
 
 ## Build
@@ -78,7 +82,8 @@ The app stores imported raw configurations and subscription URLs in the encrypte
 - `diagnostics/EndpointProbe.kt` — DNS/TCP reachability probe with UDP-aware result semantics; it is not a VPN latency measurement.
 - `engine/VpnEngine.kt` — explicit engine boundary and fail-closed placeholder.
 - `engine/config/SingBoxConfigBuilder.kt` — share-link and WireGuard INI to sing-box 1.14+ JSON conversion; no network calls or engine lifecycle.
-- `MainActivity.kt` — Compose UI, import flow, subscription refresh/removal and view state.
+- `engine/config/RoutingPolicyCompiler.kt` — app/domain/LAN route rule generation for supported profiles; config only, not active traffic routing.
+- `MainActivity.kt` — Compose UI, import flow, subscription refresh/removal, routing controls and view state.
 
 The upstream Android libbox artifact currently documents the JitPack coordinate `com.github.singbox-android:libbox:1.14.0`. It is not yet included in this archive: the matching native `PlatformInterface` bridge (TUN, network monitoring, socket protection, notifications and shutdown) must be implemented against the exact generated API before enabling the dependency. See `ENGINE_INTEGRATION.md`. The current config builder is not a substitute for that runtime bridge. The UI should only receive verified engine states (starting/connected/reconnecting/failed/disconnected) from that layer.
 
@@ -94,10 +99,14 @@ The upstream Android libbox artifact currently documents the JitPack coordinate 
 
 The project source in this archive is an independent prototype. No third-party VPN core binary is bundled. A future sing-box/libbox integration must comply with the applicable upstream license (sing-box/libbox is distributed under GPL-3.0) and include the corresponding notices and source obligations before distribution. Confirm the exact license and version of every native dependency at integration time.
 
+## Iteration 0.8.0 — routing policy groundwork
+
+The Routing screen now lets the user choose all-app, include-selected or exclude-selected routing, select launchable apps, configure Direct / Reject domain suffixes and choose a Cloudflare, Google or Quad9 DoH preset. Settings are persisted in the encrypted vault (schema v2; schema v1 remains readable). The routing compiler emits sing-box 1.14 rule actions and Android package-name rules for generated share-link and WireGuard configurations. User-supplied JSON is preserved as-is. None of these policies affects live traffic until the native libbox engine and Android platform bridge are implemented and tested.
+
 ## Iteration 0.7.0 — VPN lifecycle groundwork
 
 The project now declares a protected Android `VpnService` entry point and includes a platform-independent connection state machine. Permission, startup, connected, stopping, disconnected and failure states are explicit; stale callbacks from previous attempts are ignored. The app cannot move to `CONNECTED` unless the native engine confirms startup. The Android service is deliberately fail-closed while libbox is not present: it refuses start requests and does not create an empty TUN interface. This is groundwork only, not a working VPN tunnel.
 
-The 0.7.0 release candidate still cannot be used to protect device traffic. The libbox `PlatformInterface` bridge, Android TUN descriptor setup, socket protection, network monitoring, actual routing and physical-device validation are mandatory remaining work.
+The 0.8.0 prototype still cannot be used to protect device traffic. The libbox `PlatformInterface` bridge, Android TUN descriptor setup, socket protection, network monitoring, actual routing and physical-device validation are mandatory remaining work.
 
-See [`RELEASE_READINESS.md`](RELEASE_READINESS.md) for the weighted estimate, outstanding release gates and current blockers. The present engineering estimate is 27% complete for a first public release; it is not a guarantee or a test metric.
+See [`RELEASE_READINESS.md`](RELEASE_READINESS.md) for the weighted estimate, outstanding release gates and current blockers. The present weighted engineering estimate is 45% complete for a first public release; it is not a guarantee or a test metric.

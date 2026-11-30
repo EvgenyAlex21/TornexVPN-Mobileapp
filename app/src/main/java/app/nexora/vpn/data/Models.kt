@@ -23,10 +23,15 @@ data class SubscriptionProfile(
 )
 
 data class AppSettings(
-    val dnsMode: String = "Автоматически",
-    val routingMode: String = "Весь трафик",
+    val dnsMode: String = "cloudflare",
+    /** all = all apps via VPN; include = only selected apps; exclude = selected apps bypass VPN. */
+    val routingMode: String = "all",
+    val selectedPackages: List<String> = emptyList(),
+    val directDomains: List<String> = emptyList(),
+    val blockedDomains: List<String> = emptyList(),
     val autoReconnect: Boolean = true,
     val bypassLan: Boolean = true,
+    /** This is a preference only; never claim system-level protection until native support is tested. */
     val killSwitchRequested: Boolean = false
 )
 

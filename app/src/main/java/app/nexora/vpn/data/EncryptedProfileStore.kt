@@ -117,11 +117,14 @@ class EncryptedProfileStore(private val directory: File) {
         val settings = JSONObject().apply {
             put("dnsMode", snapshot.settings.dnsMode)
             put("routingMode", snapshot.settings.routingMode)
+            put("selectedPackages", JSONArray(snapshot.settings.selectedPackages.distinct().take(500)))
+            put("directDomains", JSONArray(snapshot.settings.directDomains.distinct().take(200)))
+            put("blockedDomains", JSONArray(snapshot.settings.blockedDomains.distinct().take(200)))
             put("autoReconnect", snapshot.settings.autoReconnect)
             put("bypassLan", snapshot.settings.bypassLan)
             put("killSwitchRequested", snapshot.settings.killSwitchRequested)
         }
-        root.put("schemaVersion", 1)
+        root.put("schemaVersion", 2)
         root.put("nodes", nodes)
         root.put("subscriptions", subscriptions)
         root.put("settings", settings)
@@ -129,9 +132,29 @@ class EncryptedProfileStore(private val directory: File) {
         return root.toString()
     }
 
+    private fun readStringList(array: JSONArray?, limit: Int, validator: (String) -> Boolean): List<String> {
+        if (array == null) return emptyList()
+        return (0 until minOf(array.length(), limit)).mapNotNull { index ->
+            array.optString(index).trim().lowercase().takeIf(validator)
+        }.distinct()
+    }
+
+    private fun normalizeStoredDnsMode(value: String): String = when (value.trim().lowercase()) {
+        "google" -> "google"
+        "quad9" -> "quad9"
+        else -> "cloudflare"
+    }
+
+    private fun normalizeStoredRoutingMode(value: String): String = when (value.trim().lowercase()) {
+        "include", "only_selected", "только выбранные" -> "include"
+        "exclude", "исключить выбранные" -> "exclude"
+        else -> "all"
+    }
+
     private fun decodeSnapshot(raw: String): AppSnapshot {
         val root = JSONObject(raw)
-        require(root.optInt("schemaVersion", -1) == 1) { "Неподдерживаемая версия хранилища" }
+        val schemaVersion = root.optInt("schemaVersion", -1)
+        require(schemaVersion in 1..2) { "Неподдерживаемая версия хранилища" }
         val nodes = mutableListOf<NodeProfile>()
         val nodeArray = root.optJSONArray("nodes") ?: JSONArray()
         for (i in 0 until nodeArray.length()) {
@@ -163,8 +186,15 @@ class EncryptedProfileStore(private val directory: File) {
         }
         val settingsJson = root.optJSONObject("settings") ?: JSONObject()
         val settings = AppSettings(
-            dnsMode = settingsJson.optString("dnsMode", "Автоматически"),
-            routingMode = settingsJson.optString("routingMode", "Весь трафик"),
+            dnsMode = normalizeStoredDnsMode(settingsJson.optString("dnsMode", "cloudflare")),
+            routingMode = normalizeStoredRoutingMode(settingsJson.optString("routingMode", "all")),
+            selectedPackages = (settingsJson.optJSONArray("selectedPackages") ?: JSONArray()).let { array ->
+                (0 until minOf(array.length(), 500)).mapNotNull { index ->
+                    array.optString(index).takeIf { it.matches(Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")) }
+                }.distinct()
+            },
+            directDomains = readStringList(settingsJson.optJSONArray("directDomains"), 200) { it.matches(Regex("(?i)([a-z0-9-]+\\.)*[a-z0-9-]+")) },
+            blockedDomains = readStringList(settingsJson.optJSONArray("blockedDomains"), 200) { it.matches(Regex("(?i)([a-z0-9-]+\\.)*[a-z0-9-]+")) },
             autoReconnect = settingsJson.optBoolean("autoReconnect", true),
             bypassLan = settingsJson.optBoolean("bypassLan", true),
             killSwitchRequested = settingsJson.optBoolean("killSwitchRequested", false)

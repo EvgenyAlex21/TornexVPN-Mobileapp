@@ -1,5 +1,6 @@
 package app.tornex.vpn.engine.config
 
+import app.tornex.vpn.data.AppSettings
 import app.tornex.vpn.data.NodeProfile
 import app.tornex.vpn.importer.WireGuardConfigParser
 import org.json.JSONArray
@@ -17,9 +18,9 @@ object SingBoxConfigBuilder {
     private const val PROXY_TAG = "proxy"
     private const val DNS_TAG = "remote-dns"
 
-    fun build(profile: NodeProfile): String {
+    fun build(profile: NodeProfile, settings: AppSettings = AppSettings()): String {
         if (profile.protocol.equals("WireGuard", ignoreCase = true)) {
-            return buildWireGuard(profile)
+            return buildWireGuard(profile, settings)
         }
         if (profile.protocol.equals("JSON", ignoreCase = true)) {
             val supplied = JSONObject(profile.rawConfig)
@@ -53,15 +54,14 @@ object SingBoxConfigBuilder {
                 "servers",
                 JSONArray()
                     .put(bootstrapDnsServer())
-                    .put(remoteDnsServer(PROXY_TAG))
+                    .put(remoteDnsServer(PROXY_TAG, settings.dnsMode))
             )
             .put("final", DNS_TAG)
             .put("strategy", "prefer_ipv4")
 
-        val route = JSONObject()
+        val route = RoutingPolicyCompiler.buildRoute(settings, PROXY_TAG)
             .put("default_domain_resolver", "bootstrap-dns")
             .put("auto_detect_interface", true)
-            .put("final", PROXY_TAG)
 
         return JSONObject()
             .put("log", JSONObject().put("level", "warn"))
@@ -73,7 +73,7 @@ object SingBoxConfigBuilder {
     }
 
 
-    private fun buildWireGuard(profile: NodeProfile): String {
+    private fun buildWireGuard(profile: NodeProfile, settings: AppSettings): String {
         val config = WireGuardConfigParser.parse(profile.rawConfig)
         val endpointTag = "wireguard-ep"
         val peers = JSONArray().apply {
@@ -100,7 +100,7 @@ object SingBoxConfigBuilder {
         val endpoints = JSONArray().put(endpoint)
         val dnsServers = JSONArray().put(bootstrapDnsServer())
         if (config.dnsServers.isEmpty()) {
-            dnsServers.put(remoteDnsServer(endpointTag))
+            dnsServers.put(remoteDnsServer(endpointTag, settings.dnsMode))
         } else {
             config.dnsServers.forEachIndexed { index, server ->
                 dnsServers.put(
@@ -130,9 +130,8 @@ object SingBoxConfigBuilder {
         val outbounds = JSONArray()
             .put(JSONObject().put("type", "direct").put("tag", "direct"))
             .put(JSONObject().put("type", "block").put("tag", "block"))
-        val route = JSONObject()
+        val route = RoutingPolicyCompiler.buildRoute(settings, endpointTag)
             .put("default_domain_resolver", "bootstrap-dns")
-            .put("final", endpointTag)
         return JSONObject()
             .put("log", JSONObject().put("level", "warn"))
             .put("dns", dns)
@@ -149,14 +148,21 @@ object SingBoxConfigBuilder {
         .put("server", "1.1.1.1")
         .put("server_port", 53)
 
-    private fun remoteDnsServer(detourTag: String): JSONObject = JSONObject()
-        .put("type", "https")
-        .put("tag", DNS_TAG)
-        .put("server", "1.1.1.1")
-        .put("server_port", 443)
-        .put("path", "/dns-query")
-        .put("tls", JSONObject().put("enabled", true).put("server_name", "cloudflare-dns.com"))
-        .put("detour", detourTag)
+    private fun remoteDnsServer(detourTag: String, provider: String): JSONObject {
+        val (address, tlsName) = when (provider.trim().lowercase()) {
+            "google" -> "8.8.8.8" to "dns.google"
+            "quad9" -> "9.9.9.9" to "dns.quad9.net"
+            else -> "1.1.1.1" to "cloudflare-dns.com"
+        }
+        return JSONObject()
+            .put("type", "https")
+            .put("tag", DNS_TAG)
+            .put("server", address)
+            .put("server_port", 443)
+            .put("path", "/dns-query")
+            .put("tls", JSONObject().put("enabled", true).put("server_name", tlsName))
+            .put("detour", detourTag)
+    }
 
     private fun buildOutbound(profile: NodeProfile): JSONObject {
         val raw = profile.rawConfig.trim()

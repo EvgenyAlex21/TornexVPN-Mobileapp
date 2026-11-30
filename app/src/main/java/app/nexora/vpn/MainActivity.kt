@@ -1,6 +1,9 @@
 package app.tornex.vpn
 
 import android.content.Intent
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -45,6 +48,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -55,6 +60,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -83,10 +89,13 @@ import app.tornex.vpn.importer.ProfileParser
 import app.tornex.vpn.diagnostics.EndpointProbe
 import app.tornex.vpn.diagnostics.toUiText
 import app.tornex.vpn.engine.config.SingBoxConfigBuilder
+import app.tornex.vpn.engine.config.RoutingPolicyCompiler
 import app.tornex.vpn.importer.SubscriptionFetcher
 import app.tornex.vpn.subscription.SubscriptionManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.InputStream
 import java.util.UUID
@@ -126,6 +135,26 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private data class LaunchableApp(val packageName: String, val label: String)
+
+private fun loadLaunchableApps(context: Context): List<LaunchableApp> {
+    val query = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+    val manager = context.packageManager
+    val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        manager.queryIntentActivities(query, PackageManager.ResolveInfoFlags.of(0L))
+    } else {
+        @Suppress("DEPRECATION")
+        manager.queryIntentActivities(query, 0)
+    }
+    return resolved.mapNotNull { info ->
+        val packageName = info.activityInfo?.packageName ?: return@mapNotNull null
+        if (packageName == context.packageName) return@mapNotNull null
+        val label = info.loadLabel(manager)?.toString()?.takeIf { it.isNotBlank() } ?: packageName
+        LaunchableApp(packageName, label)
+    }.distinctBy { it.packageName }
+        .sortedBy { it.label.lowercase() }
+}
+
 private enum class Tab(val title: String) {
     HOME("Главная"), SERVERS("Серверы"), ROUTING("Маршруты"), SETTINGS("Настройки")
 }
@@ -147,6 +176,7 @@ private val TornexColors = darkColorScheme(
 private fun TornexApp(store: EncryptedProfileStore, initialImportText: String?, onImportIntentConsumed: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val snapshotWriteMutex = remember { Mutex() }
     var snapshot by remember { mutableStateOf(AppSnapshot()) }
     var isLoaded by remember { mutableStateOf(false) }
     var vaultAvailable by remember { mutableStateOf(false) }
@@ -162,6 +192,7 @@ private fun TornexApp(store: EncryptedProfileStore, initialImportText: String?, 
     var probeResults by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var nodePendingDelete by remember { mutableStateOf<NodeProfile?>(null) }
     var subscriptionPendingDelete by remember { mutableStateOf<SubscriptionProfile?>(null) }
+    var launchableApps by remember { mutableStateOf(emptyList<LaunchableApp>()) }
 
     fun notifyUser(text: String) {
         Toast.makeText(context, text, Toast.LENGTH_LONG).show()
@@ -181,7 +212,9 @@ private fun TornexApp(store: EncryptedProfileStore, initialImportText: String?, 
 
     suspend fun commitSnapshot(next: AppSnapshot) {
         require(vaultAvailable) { "Хранилище не открыто; запись заблокирована" }
-        withContext(Dispatchers.IO) { store.save(next) }
+        snapshotWriteMutex.withLock {
+            withContext(Dispatchers.IO) { store.save(next) }
+        }
         snapshot = next
     }
 
@@ -190,9 +223,14 @@ private fun TornexApp(store: EncryptedProfileStore, initialImportText: String?, 
             notifyUser("Хранилище не открыто. Запись отключена, чтобы не перезаписать недоступные данные.")
             return
         }
+        // Update the visible selection immediately; serialize writes to avoid racing atomic vault replacements.
+        snapshot = next
         scope.launch {
-            runCatching { commitSnapshot(next) }
-                .onFailure { notifyUser("Не удалось сохранить защищённое хранилище: ${it.message}") }
+            runCatching {
+                snapshotWriteMutex.withLock {
+                    withContext(Dispatchers.IO) { store.save(next) }
+                }
+            }.onFailure { notifyUser("Не удалось сохранить защищённое хранилище: ${it.message}") }
         }
     }
 
@@ -246,6 +284,8 @@ private fun TornexApp(store: EncryptedProfileStore, initialImportText: String?, 
     }
 
     LaunchedEffect(Unit) {
+        launchableApps = runCatching { withContext(Dispatchers.IO) { loadLaunchableApps(context) } }
+            .getOrElse { emptyList() }
         runCatching { withContext(Dispatchers.IO) { store.load() } }
             .onSuccess {
                 snapshot = it
@@ -343,7 +383,7 @@ private fun TornexApp(store: EncryptedProfileStore, initialImportText: String?, 
                             onExportSelected = {
                                 val selected = snapshot.nodes.firstOrNull { it.id == snapshot.selectedNodeId } ?: snapshot.nodes.firstOrNull()
                                 if (selected == null) notifyUser("Сначала импортируйте сервер")
-                                else runCatching { SingBoxConfigBuilder.build(selected) }
+                                else runCatching { SingBoxConfigBuilder.build(selected, snapshot.settings) }
                                     .onSuccess { content ->
                                         pendingExportContent = content
                                         val safeName = selected.name.replace(Regex("[^A-Za-z0-9._-]+"), "_").take(40).ifBlank { "server" }
@@ -366,7 +406,11 @@ private fun TornexApp(store: EncryptedProfileStore, initialImportText: String?, 
                             onProbe = { startEndpointProbe(it) },
                             onImport = { showImportDialog = true }
                         )
-                        Tab.ROUTING -> RoutingScreen()
+                        Tab.ROUTING -> RoutingScreen(
+                            settings = snapshot.settings,
+                            apps = launchableApps,
+                            onSettingsChange = { next -> saveSnapshot(snapshot.copy(settings = next)) }
+                        )
                         Tab.SETTINGS -> SettingsScreen(
                             snapshot = snapshot,
                             refreshingSubscriptionId = refreshingSubscriptionId,
@@ -763,7 +807,19 @@ private fun ServerRow(
 }
 
 @Composable
-private fun RoutingScreen() {
+private fun RoutingScreen(
+    settings: app.tornex.vpn.data.AppSettings,
+    apps: List<LaunchableApp>,
+    onSettingsChange: (app.tornex.vpn.data.AppSettings) -> Unit
+) {
+    var appSearch by remember { mutableStateOf("") }
+    var directDomainText by remember(settings.directDomains) { mutableStateOf(settings.directDomains.joinToString("\n")) }
+    var blockedDomainText by remember(settings.blockedDomains) { mutableStateOf(settings.blockedDomains.joinToString("\n")) }
+    var domainRuleError by remember { mutableStateOf<String?>(null) }
+    val mode = RoutingPolicyCompiler.normalizeMode(settings.routingMode)
+    val filteredApps = apps.filter {
+        appSearch.isBlank() || it.label.contains(appSearch, ignoreCase = true) || it.packageName.contains(appSearch, ignoreCase = true)
+    }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(18.dp),
@@ -771,14 +827,146 @@ private fun RoutingScreen() {
     ) {
         item {
             Text("Сеть и маршруты", fontSize = 25.sp, fontWeight = FontWeight.Bold)
-            Text("Настройки, которые будут применяться VPN-ядром после его интеграции.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+            Text("Настройте логику маршрутизации заранее. Эти правила начнут действовать только после подключения и проверки VPN-ядра.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
         }
-        item { FeatureInfoCard("Раздельное туннелирование", "Списки приложений: только через VPN или исключить из VPN.", "Требуется VPN-ядро") }
-        item { FeatureInfoCard("Маршруты по доменам", "Правила Proxy / Direct / Block, локальные и пользовательские списки.", "Требуется VPN-ядро") }
-        item { FeatureInfoCard("DNS", "Выбор DNS-сервера, режим FakeDNS и защита от DNS-утечек.", "Требуется VPN-ядро") }
-        item { FeatureInfoCard("Kill Switch", "Системное ограничение трафика при потере туннеля. Не активируется одной настройкой приложения.", "Не активирован") }
-        item { FeatureInfoCard("Автопереподключение", "Восстановление соединения после смены Wi-Fi / мобильной сети.", "Требуется VPN-ядро") }
-        item { FeatureInfoCard("Проверка соединения", "Задержка, IP-check, DNS-probe и скорость через активный туннель.", "Требуется VPN-ядро") }
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), shape = RoundedCornerShape(18.dp)) {
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Режим приложений", fontWeight = FontWeight.SemiBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(selected = mode == RoutingPolicyCompiler.MODE_ALL, onClick = { onSettingsChange(settings.copy(routingMode = RoutingPolicyCompiler.MODE_ALL)) }, label = { Text("Все") })
+                        FilterChip(selected = mode == RoutingPolicyCompiler.MODE_INCLUDE, onClick = { onSettingsChange(settings.copy(routingMode = RoutingPolicyCompiler.MODE_INCLUDE)) }, label = { Text("Только выбранные") })
+                    }
+                    FilterChip(selected = mode == RoutingPolicyCompiler.MODE_EXCLUDE, onClick = { onSettingsChange(settings.copy(routingMode = RoutingPolicyCompiler.MODE_EXCLUDE)) }, label = { Text("Исключить выбранные") })
+                    Text(
+                        when (mode) {
+                            RoutingPolicyCompiler.MODE_INCLUDE -> "Выбранные приложения пойдут через VPN; остальные — напрямую. Если список пуст, весь трафик останется прямым."
+                            RoutingPolicyCompiler.MODE_EXCLUDE -> "Выбранные приложения пойдут напрямую; остальные — через VPN."
+                            else -> "Весь трафик пойдёт через выбранный VPN-сервер, кроме локальных адресов при включённом обходе LAN."
+                        },
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 11.sp
+                    )
+                }
+            }
+        }
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), shape = RoundedCornerShape(18.dp)) {
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Локальная сеть", fontWeight = FontWeight.SemiBold)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Обход LAN", fontSize = 14.sp)
+                            Text("Частные IPv4/IPv6-сети направлять напрямую", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(checked = settings.bypassLan, onCheckedChange = { onSettingsChange(settings.copy(bypassLan = it)) })
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Автопереподключение", fontSize = 14.sp)
+                            Text("Сохранить предпочтение для будущего сетевого монитора", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(checked = settings.autoReconnect, onCheckedChange = { onSettingsChange(settings.copy(autoReconnect = it)) })
+                    }
+                }
+            }
+        }
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), shape = RoundedCornerShape(18.dp)) {
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Зашифрованный DNS", fontWeight = FontWeight.SemiBold)
+                    Text("Выбор DNS-over-HTTPS для конфигураций, которые используют DNS приложения.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(selected = settings.dnsMode == "cloudflare", onClick = { onSettingsChange(settings.copy(dnsMode = "cloudflare")) }, label = { Text("Cloudflare") })
+                        FilterChip(selected = settings.dnsMode == "google", onClick = { onSettingsChange(settings.copy(dnsMode = "google")) }, label = { Text("Google") })
+                        FilterChip(selected = settings.dnsMode == "quad9", onClick = { onSettingsChange(settings.copy(dnsMode = "quad9")) }, label = { Text("Quad9") })
+                    }
+                    Text("DNS-настройка не защищает трафик до интеграции VPN-ядра; для WireGuard могут использоваться DNS-серверы из исходного .conf.", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), shape = RoundedCornerShape(18.dp)) {
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                    Text("Правила по доменам", fontWeight = FontWeight.SemiBold)
+                    Text("Один домен на строку. Поддомены тоже будут совпадать. Максимум 200 в каждом списке.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    OutlinedTextField(
+                        value = directDomainText,
+                        onValueChange = { directDomainText = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Напрямую (Direct)") },
+                        minLines = 2,
+                        maxLines = 5,
+                        placeholder = { Text("example.com\nmybank.example") }
+                    )
+                    OutlinedTextField(
+                        value = blockedDomainText,
+                        onValueChange = { blockedDomainText = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Блокировать (Reject)") },
+                        minLines = 2,
+                        maxLines = 5,
+                        placeholder = { Text("ads.example\ntracker.example") }
+                    )
+                    domainRuleError?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 11.sp) }
+                    Button(onClick = {
+                        runCatching {
+                            RoutingPolicyCompiler.parseDomainLines(directDomainText) to
+                                RoutingPolicyCompiler.parseDomainLines(blockedDomainText)
+                        }.onSuccess { (direct, blocked) ->
+                            onSettingsChange(settings.copy(directDomains = direct, blockedDomains = blocked))
+                            domainRuleError = null
+                        }.onFailure { domainRuleError = it.message ?: "Некорректные домены" }
+                    }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Сохранить правила доменов")
+                    }
+                }
+            }
+        }
+        if (mode != RoutingPolicyCompiler.MODE_ALL) {
+            item {
+                Text("Приложения · ${settings.selectedPackages.size} выбрано", fontWeight = FontWeight.SemiBold)
+                OutlinedTextField(
+                    value = appSearch,
+                    onValueChange = { appSearch = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    placeholder = { Text("Поиск приложения") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) }
+                )
+            }
+            if (apps.isEmpty()) {
+                item { Text("Не удалось получить список приложений с ярлыками запуска. Проверьте системные ограничения Android.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp) }
+            } else {
+                items(filteredApps, key = { it.packageName }) { app ->
+                    val checked = app.packageName in settings.selectedPackages
+                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), shape = RoundedCornerShape(14.dp)) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(app.label, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(app.packageName, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = { selected ->
+                                    val next = if (selected) settings.selectedPackages + app.packageName else settings.selectedPackages - app.packageName
+                                    onSettingsChange(settings.copy(selectedPackages = next.distinct().take(500)))
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        item {
+            FeatureInfoCard("Kill Switch", "Системная блокировка трафика при обрыве VPN ещё не реализована. Этот переключатель намеренно не предлагается до проверки Always-on VPN и реальных сценариев утечки.", "Не активирован")
+        }
+        item {
+            Text("Правила приложений и доменов сохраняются в зашифрованном хранилище и включаются в экспортируемый sing-box JSON для преобразуемых share-ссылок и WireGuard-профилей. Фактическое применение возможно только после интеграции нативного движка; импортированные пользовательские JSON-конфигурации сохраняются без изменения маршрутов.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp)
+        }
     }
 }
 
@@ -858,7 +1046,7 @@ private fun SettingsScreen(
             FeatureInfoCard("Сетевое ядро", "В архив не встроен бинарный sing-box/libbox. До интеграции и тестирования ядра приложение не создаёт VPN-туннель.", "Не подключено")
         }
         item {
-            FeatureInfoCard("Версия", "Tornex VPN 0.7.0 · Android 8.0+ · Kotlin / Jetpack Compose.", "Prototype")
+            FeatureInfoCard("Версия", "Tornex VPN 0.8.0 · Android 8.0+ · Kotlin / Jetpack Compose.", "Prototype")
         }
     }
 }

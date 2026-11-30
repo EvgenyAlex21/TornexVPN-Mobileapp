@@ -1,5 +1,6 @@
 package app.tornex.vpn.engine
 
+import app.tornex.vpn.data.AppSettings
 import app.tornex.vpn.engine.config.SingBoxConfigBuilder
 import app.tornex.vpn.importer.ProfileParser
 import org.json.JSONObject
@@ -151,6 +152,32 @@ PersistentKeepalive = 25
         val grpcTransport = JSONObject(SingBoxConfigBuilder.build(grpc))
             .getJSONArray("outbounds").getJSONObject(0).getJSONObject("transport")
         assertEquals("tunnel", grpcTransport.getString("service_name"))
+    }
+
+
+    @Test
+    fun buildsAppSplitRoutingAndSelectedEncryptedDns() {
+        val profile = ProfileParser.parseLink(
+            "vless://11111111-1111-1111-1111-111111111111@edge.example:443?security=tls&sni=edge.example#Test"
+        )
+        val settings = AppSettings(
+            dnsMode = "google",
+            routingMode = "include",
+            selectedPackages = listOf("com.example.browser", "com.example.chat"),
+            bypassLan = true
+        )
+        val config = JSONObject(SingBoxConfigBuilder.build(profile, settings))
+        val route = config.getJSONObject("route")
+        assertEquals("direct", route.getString("final"))
+        val rules = route.getJSONArray("rules")
+        assertEquals(2, rules.length())
+        assertTrue(rules.getJSONObject(0).getBoolean("ip_is_private"))
+        assertEquals("proxy", rules.getJSONObject(1).getString("outbound"))
+        assertEquals(2, rules.getJSONObject(1).getJSONArray("package_name").length())
+        val dns = config.getJSONObject("dns").getJSONArray("servers")
+            .getJSONObject(1)
+        assertEquals("8.8.8.8", dns.getString("server"))
+        assertEquals("dns.google", dns.getJSONObject("tls").getString("server_name"))
     }
 
 }
