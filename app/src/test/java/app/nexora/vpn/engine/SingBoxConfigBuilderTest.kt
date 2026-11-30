@@ -14,9 +14,10 @@ import java.util.Base64
 class SingBoxConfigBuilderTest {
     @Test
     fun buildsVlessRealityWebSocketConfig() {
+        val publicKey = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32) { it.toByte() })
         val profile = ProfileParser.parseLink(
             "vless://11111111-1111-1111-1111-111111111111@edge.example:443" +
-                "?security=reality&sni=cdn.example&pbk=PUBLIC_KEY&sid=0123&fp=chrome" +
+                "?security=reality&sni=cdn.example&pbk=$publicKey&sid=0123&fp=chrome" +
                 "&type=ws&host=cdn.example&path=%2Fgateway#Amsterdam"
         )
         val config = JSONObject(SingBoxConfigBuilder.build(profile))
@@ -24,9 +25,28 @@ class SingBoxConfigBuilderTest {
         assertEquals("vless", outbound.getString("type"))
         assertEquals("11111111-1111-1111-1111-111111111111", outbound.getString("uuid"))
         assertEquals("cdn.example", outbound.getJSONObject("tls").getString("server_name"))
-        assertEquals("PUBLIC_KEY", outbound.getJSONObject("tls").getJSONObject("reality").getString("public_key"))
+        assertEquals(publicKey, outbound.getJSONObject("tls").getJSONObject("reality").getString("public_key"))
         assertEquals("/gateway", outbound.getJSONObject("transport").getString("path"))
         assertTrue(config.getJSONObject("route").getBoolean("auto_detect_interface"))
+    }
+
+    @Test
+    fun generatedProfilesUseEncryptedBootstrapDnsAndTunnelDetouredDoh() {
+        val profile = ProfileParser.parseLink(
+            "vless://11111111-1111-1111-1111-111111111111@edge.example:443?security=tls&sni=edge.example#Test"
+        )
+        val config = JSONObject(SingBoxConfigBuilder.build(profile, AppSettings(dnsMode = "quad9")))
+        val servers = config.getJSONObject("dns").getJSONArray("servers")
+        val bootstrap = servers.getJSONObject(0)
+        val remote = servers.getJSONObject(1)
+        assertEquals("tls", bootstrap.getString("type"))
+        assertEquals("9.9.9.9", bootstrap.getString("server"))
+        assertEquals(853, bootstrap.getInt("server_port"))
+        assertEquals("dns.quad9.net", bootstrap.getJSONObject("tls").getString("server_name"))
+        assertEquals("direct", bootstrap.getString("detour"))
+        assertEquals("https", remote.getString("type"))
+        assertEquals("proxy", remote.getString("detour"))
+        assertEquals("remote-dns", config.getJSONObject("dns").getString("final"))
     }
 
     @Test
@@ -134,7 +154,11 @@ PersistentKeepalive = 25
         assertEquals(51820, peer.getInt("port"))
         assertEquals(25, peer.getInt("persistent_keepalive_interval"))
         assertEquals("wireguard-ep", config.getJSONObject("route").getString("final"))
-        assertEquals("10.64.0.1", config.getJSONObject("dns").getJSONArray("servers").getJSONObject(0).getString("server"))
+        val dnsServers = config.getJSONObject("dns").getJSONArray("servers")
+        assertEquals("tls", dnsServers.getJSONObject(0).getString("type"))
+        assertEquals(853, dnsServers.getJSONObject(0).getInt("server_port"))
+        assertEquals("10.64.0.1", dnsServers.getJSONObject(1).getString("server"))
+        assertEquals("wireguard-ep", dnsServers.getJSONObject(1).getString("detour"))
     }
 
     @Test
@@ -272,6 +296,119 @@ PersistentKeepalive = 25
         assertEquals("proxy", config.getJSONObject("route").getString("final"))
         val tun = config.getJSONArray("inbounds").getJSONObject(0)
         assertEquals("com.example.browser", tun.getJSONArray("include_package").getString(0))
+    }
+
+    @Test
+    fun customJsonIsHardenedWithDualStackTunAndEncryptedDns() {
+        val custom = NodeProfile(
+            name = "Custom DNS",
+            protocol = "JSON",
+            host = "",
+            port = 0,
+            rawConfig = """{"inbounds":[{"type":"tun","tag":"tun-in","address":["10.8.0.1/30"]}],"outbounds":[{"type":"vless","tag":"proxy","server":"edge.example","server_port":443,"uuid":"11111111-1111-1111-1111-111111111111"},{"type":"direct","tag":"direct"}],"dns":{"servers":[{"type":"https","tag":"custom-doh","server":"resolver.example","server_port":443}]},"route":{"final":"proxy"}}"""
+        )
+        val config = JSONObject(SingBoxConfigBuilder.build(custom))
+        val tun = config.getJSONArray("inbounds").getJSONObject(0)
+        val addresses = tun.getJSONArray("address")
+        assertEquals(2, addresses.length())
+        assertTrue((0 until addresses.length()).any { addresses.getString(it).contains(":") })
+        val dns = config.getJSONObject("dns")
+        val servers = dns.getJSONArray("servers")
+        val imported = servers.getJSONObject(0)
+        assertEquals("proxy", imported.getString("detour"))
+        assertEquals("resolver.example", imported.getJSONObject("tls").getString("server_name"))
+        assertEquals("https", servers.getJSONObject(2).getString("type"))
+        assertEquals("proxy", servers.getJSONObject(2).getString("detour"))
+        assertEquals("proxy", config.getJSONObject("route").getString("final"))
+        assertEquals("tornex-bootstrap-dot", config.getJSONObject("route").getString("default_domain_resolver"))
+    }
+
+    @Test
+    fun customJsonAllAppsForcesProxyFallbackAndClearsStalePackageFilters() {
+        val custom = NodeProfile(
+            name = "Custom direct default",
+            protocol = "JSON",
+            host = "",
+            port = 0,
+            rawConfig = """{"inbounds":[{"type":"tun","include_package":["com.example.only"],"exclude_package":["com.example.excluded"]}],"outbounds":[{"type":"vless","tag":"proxy","server":"edge.example","server_port":443,"uuid":"11111111-1111-1111-1111-111111111111"},{"type":"direct","tag":"direct"}],"route":{"final":"direct"}}"""
+        )
+        val config = JSONObject(SingBoxConfigBuilder.build(custom, AppSettings(routingMode = "all")))
+        val tun = config.getJSONArray("inbounds").getJSONObject(0)
+        assertFalse(tun.has("include_package"))
+        assertFalse(tun.has("exclude_package"))
+        assertEquals("proxy", config.getJSONObject("route").getString("final"))
+    }
+
+
+    @Test
+    fun rejectsLinkThatDisablesTlsCertificateVerification() {
+        val profile = ProfileParser.parseLink(
+            "trojan://pass@example.org:443?sni=front.example&allowInsecure=1#Unsafe"
+        )
+        val error = org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            SingBoxConfigBuilder.build(profile)
+        }
+        assertTrue(error.message.orEmpty().contains("отключает проверку TLS-сертификата"))
+    }
+
+    @Test
+    fun rejectsCustomJsonWithTlsVerificationDisabled() {
+        val custom = NodeProfile(
+            name = "Unsafe TLS",
+            protocol = "JSON",
+            host = "",
+            port = 0,
+            rawConfig = """{"inbounds":[{"type":"tun"}],"outbounds":[{"type":"vless","tag":"proxy","server":"edge.example","server_port":443,"uuid":"11111111-1111-1111-1111-111111111111","tls":{"enabled":true,"insecure":true}},{"type":"direct","tag":"direct"}]}"""
+        )
+        val error = org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            SingBoxConfigBuilder.build(custom)
+        }
+        assertTrue(error.message.orEmpty().contains("TLS-проверка сертификата отключена"))
+    }
+
+    @Test
+    fun rejectsImportedCatchAllDirectRoute() {
+        val custom = NodeProfile(
+            name = "Unsafe direct catch-all",
+            protocol = "JSON",
+            host = "",
+            port = 0,
+            rawConfig = """{"inbounds":[{"type":"tun"}],"outbounds":[{"type":"vless","tag":"proxy","server":"edge.example","server_port":443,"uuid":"11111111-1111-1111-1111-111111111111"},{"type":"direct","tag":"direct"}],"route":{"rules":[{"outbound":"direct"}]}}"""
+        )
+        val error = org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            SingBoxConfigBuilder.build(custom)
+        }
+        assertTrue(error.message.orEmpty().contains("direct без условий"))
+    }
+
+    @Test
+    fun rejectsLogicalCatchAllDirectRoute() {
+        val custom = NodeProfile(
+            name = "Unsafe logical direct catch-all",
+            protocol = "JSON",
+            host = "",
+            port = 0,
+            rawConfig = """{"inbounds":[{"type":"tun"}],"outbounds":[{"type":"vless","tag":"proxy","server":"edge.example","server_port":443,"uuid":"11111111-1111-1111-1111-111111111111"},{"type":"direct","tag":"direct"}],"route":{"rules":[{"type":"logical","mode":"or","rules":[],"action":"route","outbound":"direct"}]}}"""
+        )
+        val error = org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            SingBoxConfigBuilder.build(custom)
+        }
+        assertTrue(error.message.orEmpty().contains("direct без условий"))
+    }
+
+    @Test
+    fun customJsonRejectsPlaintextDnsTransport() {
+        val custom = NodeProfile(
+            name = "Custom plain DNS",
+            protocol = "JSON",
+            host = "",
+            port = 0,
+            rawConfig = """{"inbounds":[{"type":"tun"}],"outbounds":[{"type":"vless","tag":"proxy","server":"edge.example","server_port":443,"uuid":"11111111-1111-1111-1111-111111111111"}],"dns":{"servers":[{"type":"udp","tag":"plain","server":"8.8.8.8"}]}}"""
+        )
+        val error = org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            SingBoxConfigBuilder.build(custom)
+        }
+        assertTrue(error.message.orEmpty().contains("Небезопасный"))
     }
 
 }

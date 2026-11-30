@@ -32,7 +32,9 @@ data class AppSettings(
     val autoReconnect: Boolean = true,
     val bypassLan: Boolean = true,
     /** This is a preference only; never claim system-level protection until native support is tested. */
-    val killSwitchRequested: Boolean = false
+    val killSwitchRequested: Boolean = false,
+    /** Background HTTPS subscription refresh, scheduled no more frequently than once per 24 hours. */
+    val autoRefreshSubscriptions: Boolean = false
 )
 
 data class AppSnapshot(

@@ -1,0 +1,117 @@
+package app.tornex.vpn.data
+
+/**
+ * Rebases a UI edit made against [base] onto the latest persisted snapshot.
+ *
+ * Background subscription refreshes can update the vault while the UI is open. Persisting a
+ * stale whole-snapshot value would otherwise discard that refresh. Only fields actually changed
+ * by the UI edit are applied; unrelated fields retain the latest persisted values.
+ */
+object SnapshotDelta {
+    fun rebase(base: AppSnapshot, edited: AppSnapshot, latest: AppSnapshot): AppSnapshot {
+        val subscriptions = mergeSubscriptions(base.subscriptions, edited.subscriptions, latest.subscriptions)
+        val validSubscriptionIds = subscriptions.mapTo(HashSet()) { it.id }
+        val nodes = mergeNodes(base.nodes, edited.nodes, latest.nodes)
+            .filter { it.subscriptionId == null || it.subscriptionId in validSubscriptionIds }
+        val validNodeIds = nodes.mapTo(HashSet()) { it.id }
+        val normalizedSubscriptions = subscriptions.map { subscription ->
+            subscription.copy(nodeIds = subscription.nodeIds.filter { it in validNodeIds }.distinct())
+        }
+        val selectedCandidate = if (edited.selectedNodeId != base.selectedNodeId) {
+            edited.selectedNodeId
+        } else {
+            latest.selectedNodeId
+        }
+        val selected = selectedCandidate.takeIf { it != null && it in validNodeIds } ?: nodes.firstOrNull()?.id
+
+        return AppSnapshot(
+            nodes = nodes,
+            subscriptions = normalizedSubscriptions,
+            settings = mergeSettings(base.settings, edited.settings, latest.settings),
+            selectedNodeId = selected
+        )
+    }
+
+    private fun mergeNodes(
+        base: List<NodeProfile>,
+        edited: List<NodeProfile>,
+        latest: List<NodeProfile>
+    ): List<NodeProfile> {
+        val baseById = base.associateBy { it.id }
+        val editedById = edited.associateBy { it.id }
+        val result = latest.toMutableList()
+
+        // Deletions requested by the user apply to the current snapshot too.
+        (baseById.keys - editedById.keys).forEach { removedId ->
+            result.removeAll { it.id == removedId }
+        }
+        edited.forEach { value ->
+            val original = baseById[value.id]
+            if (original == null) {
+                if (result.none { it.id == value.id }) result += value
+            } else if (value != original) {
+                val index = result.indexOfFirst { it.id == value.id }
+                val current = result.getOrNull(index) ?: original
+                val merged = mergeNode(original, value, current)
+                if (index >= 0) result[index] = merged else result += merged
+            }
+        }
+        return result
+    }
+
+    private fun mergeNode(base: NodeProfile, edited: NodeProfile, latest: NodeProfile) = latest.copy(
+        name = if (edited.name != base.name) edited.name else latest.name,
+        protocol = if (edited.protocol != base.protocol) edited.protocol else latest.protocol,
+        host = if (edited.host != base.host) edited.host else latest.host,
+        port = if (edited.port != base.port) edited.port else latest.port,
+        rawConfig = if (edited.rawConfig != base.rawConfig) edited.rawConfig else latest.rawConfig,
+        favorite = if (edited.favorite != base.favorite) edited.favorite else latest.favorite,
+        subscriptionId = if (edited.subscriptionId != base.subscriptionId) edited.subscriptionId else latest.subscriptionId,
+        addedAt = if (edited.addedAt != base.addedAt) edited.addedAt else latest.addedAt
+    )
+
+    private fun mergeSubscriptions(
+        base: List<SubscriptionProfile>,
+        edited: List<SubscriptionProfile>,
+        latest: List<SubscriptionProfile>
+    ): List<SubscriptionProfile> {
+        val baseById = base.associateBy { it.id }
+        val editedById = edited.associateBy { it.id }
+        val result = latest.toMutableList()
+        (baseById.keys - editedById.keys).forEach { removedId ->
+            result.removeAll { it.id == removedId }
+        }
+        edited.forEach { value ->
+            val original = baseById[value.id]
+            if (original == null) {
+                if (result.none { it.id == value.id }) result += value
+            } else if (value != original) {
+                val index = result.indexOfFirst { it.id == value.id }
+                val current = result.getOrNull(index) ?: original
+                val userAddedIds = value.nodeIds.toSet() - original.nodeIds.toSet()
+                val userRemovedIds = original.nodeIds.toSet() - value.nodeIds.toSet()
+                val rebasedNodeIds = (current.nodeIds.filterNot { it in userRemovedIds } + userAddedIds).distinct()
+                val merged = current.copy(
+                    name = if (value.name != original.name) value.name else current.name,
+                    url = if (value.url != original.url) value.url else current.url,
+                    updatedAt = if (value.updatedAt != original.updatedAt) value.updatedAt else current.updatedAt,
+                    nodeIds = rebasedNodeIds
+                )
+                if (index >= 0) result[index] = merged else result += merged
+            }
+        }
+        return result
+    }
+
+    private fun mergeSettings(base: AppSettings, edited: AppSettings, latest: AppSettings) = latest.copy(
+        dnsMode = if (edited.dnsMode != base.dnsMode) edited.dnsMode else latest.dnsMode,
+        routingMode = if (edited.routingMode != base.routingMode) edited.routingMode else latest.routingMode,
+        selectedPackages = if (edited.selectedPackages != base.selectedPackages) edited.selectedPackages else latest.selectedPackages,
+        directDomains = if (edited.directDomains != base.directDomains) edited.directDomains else latest.directDomains,
+        blockedDomains = if (edited.blockedDomains != base.blockedDomains) edited.blockedDomains else latest.blockedDomains,
+        autoReconnect = if (edited.autoReconnect != base.autoReconnect) edited.autoReconnect else latest.autoReconnect,
+        bypassLan = if (edited.bypassLan != base.bypassLan) edited.bypassLan else latest.bypassLan,
+        killSwitchRequested = if (edited.killSwitchRequested != base.killSwitchRequested) edited.killSwitchRequested else latest.killSwitchRequested,
+        autoRefreshSubscriptions = if (edited.autoRefreshSubscriptions != base.autoRefreshSubscriptions) edited.autoRefreshSubscriptions else latest.autoRefreshSubscriptions
+    )
+}

@@ -105,4 +105,45 @@ AllowedIPs = 0.0.0.0/0
             ProfileParser.parseLink("ftp://example.org:21")
         }
     }
+
+    @Test
+    fun rejectsMalformedIpv6CidrInWireGuardConfig() {
+        val privateKey = java.util.Base64.getEncoder().encodeToString(ByteArray(32) { it.toByte() })
+        val peerKey = java.util.Base64.getEncoder().encodeToString(ByteArray(32) { (it + 1).toByte() })
+        val config = """[Interface]
+PrivateKey = $privateKey
+Address = 10.64.0.2/32
+
+[Peer]
+PublicKey = $peerKey
+AllowedIPs = ::::/0
+Endpoint = wireguard.example:51820
+"""
+        val error = org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            WireGuardConfigParser.parse(config)
+        }
+        org.junit.Assert.assertTrue(error.message.orEmpty().contains("AllowedIPs"))
+    }
+
+
+    @Test
+    fun rejectsInvalidWireGuardDnsServer() {
+        val privateKey = Base64.getEncoder().encodeToString(ByteArray(32) { it.toByte() })
+        val peerKey = Base64.getEncoder().encodeToString(ByteArray(32) { (it + 1).toByte() })
+        val config = """[Interface]
+PrivateKey = $privateKey
+Address = 10.64.0.2/32
+DNS = 999.999.999.999
+
+[Peer]
+PublicKey = $peerKey
+AllowedIPs = 0.0.0.0/0
+Endpoint = wireguard.example:51820
+"""
+        val error = assertThrows(IllegalArgumentException::class.java) {
+            WireGuardConfigParser.parse(config)
+        }
+        org.junit.Assert.assertTrue(error.message.orEmpty().contains("DNS-сервер WireGuard"))
+    }
+
 }

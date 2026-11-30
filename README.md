@@ -1,4 +1,4 @@
-# Tornex VPN — Android project (prototype 0.16.0)
+# Tornex VPN — Android project (source project 0.20.0)
 
 Tornex is an original Android client project inspired by the common workflows of HAPP, v2rayTun and INCY: profile import, subscription management, server selection, routing settings and privacy-first local storage. It does not reuse their names, branding or proprietary assets.
 
@@ -27,8 +27,8 @@ Tornex is an original Android client project inspired by the common workflows of
 - Direct and Reject domain rules, IDN normalization, wildcard suffix handling and bounded lists; domain rules are preceded by sing-box `sniff` so SNI / HTTP Host can be available for matching; private/LAN bypass configuration.
 - Cloudflare, Google and Quad9 DNS-over-HTTPS presets for generated share-link and WireGuard configs where app DNS is used.
 - Imported sing-box JSON with a TUN inbound receives Tornex package and domain policies while retaining the user's existing route rules after generated rules.
-- Settings saved in AES-GCM vault schema v2 with backward read support for v1.
-- Gradle pins `com.github.singbox-android:libbox:1.14.4` per the requested integration target. As of 2026-11-29, upstream Releases lists 1.14.6 as latest; the selected 1.14.4 AAR still needs to be resolved, hashed and checked against its generated source before release.
+- Settings saved in AES-GCM vault schema v3 with backward read support for schema v1 and v2; automatic subscription refresh defaults to off for migrated vaults.
+- Gradle pins `com.github.singbox-android:libbox:1.14.4` per the requested integration target. As of 2026-11-29, upstream Releases labels 1.14.6 as latest, but raw build.gradle at both the 1.14.4 and 1.14.6 tags declares version 1.14.4. The selected AAR still needs to be resolved, hashed and checked against its ABI set and generated source before release.
 - Added reflected `LibboxRuntimeInitializer`, `LibboxConfigValidator` and `LibboxCommandRuntime`. The service creates a `CommandServer`, starts it and passes the selected sing-box JSON to `startOrReloadService`.
 - Added `AndroidLibboxPlatform`: Android `VpnService.Builder.establish()` TUN creation with addresses/routes/DNS/app filters, socket protection through `VpnService.protect()`, connection-owner lookup, interface enumeration, network change callbacks, physical underlying-network binding and asynchronous platform DNS lookups with cancellation.
 - Added Android notification delivery for libbox platform notifications when the user has granted Android notification permission; unsupported shell/bridge/neighbor-table capabilities fail explicitly.
@@ -40,9 +40,16 @@ Tornex is an original Android client project inspired by the common workflows of
 - The runtime state `TUN_READY` means that the native engine created a TUN file descriptor; the visible status is “TUN СОЗДАН”. It does not confirm successful authentication/handshake with the remote VPN server or verified Internet traffic.
 - Android neighbor-table monitoring is unsupported; shell, platform bridge, Tailscale and system HTTP proxy control are unavailable. Wi-Fi SSID/BSSID reporting is intentionally not requested because it requires additional privacy-sensitive permissions.
 - AmneziaWG, MTProto and other protocols not listed in the supported import parser are not included. Imported profile support does not by itself guarantee the selected upstream core build supports every transport combination.
-- QR camera scanner and QR code generation.
-- Verified IPv6/DNS leak prevention, verified Android Lockdown operation, auto-reconnect runtime validation, speed tests and real traffic counters.
-- Automatic subscription scheduler and server latency probing.
+- QR scanning and per-profile QR PNG export are implemented in source (1,800-byte payload limit); device-level behavior is unverified. Scanning needs compatible Google Play services; larger configs use JSON export.
+- Verified IPv6/DNS leak prevention, verified Android Lockdown operation, auto-reconnect runtime validation, speed tests and real traffic counters remain outstanding. Endpoint preflight is only a DNS/TCP reachability check, not a tunnel latency or speed test.
+
+## Iteration 0.17.0 — DNS and route fail-closed hardening
+
+- Added dual-stack IPv4/IPv6 address completion and strict CIDR checks for imported TUN inbounds.
+- Changed bootstrap DNS for generated configs to DoT and routed regular DoH DNS through the VPN outbound.
+- Hardened imported JSON against plaintext external DNS transports, forced encrypted resolver detours through the VPN, and forced VPN as the default route.
+- Fixed duplicate-start TUN-ready reporting and made manual stop interrupt an in-progress TUN wait.
+- This is still a source-only checkpoint: the pinned libbox AAR/JNI and real traffic remain unverified. Compilation and tests were not run.
 
 ## Iteration 0.16.0 — reconnect recovery and Android Lockdown guidance
 
@@ -177,6 +184,31 @@ The Routing screen now lets the user choose all-app, include-selected or exclude
 
 At this earlier checkpoint the project declared the Android `VpnService` entry point and a platform-independent connection state machine. The later 0.12.0+ iterations added a source-level libbox platform adapter and `CommandServer` lifecycle. This historical checkpoint is not a description of the current service implementation.
 
-The 0.16.0 source project still cannot be used to claim verified protection of device traffic until the libbox bridge is built against the resolved AAR and tested end-to-end on physical Android devices. Source paths exist for TUN creation, socket protection, DNS behavior and routing, but their operation remains unverified.
+The 0.20.0 source project still cannot be used to claim verified protection of device traffic until the libbox bridge is built against the resolved AAR and tested end-to-end on physical Android devices. Source paths exist for TUN creation, socket protection, DNS behavior and routing, but their operation remains unverified.
 
 See [`RELEASE_READINESS.md`](RELEASE_READINESS.md) for the weighted estimate, outstanding release gates and current blockers. The present weighted engineering estimate is documented in `RELEASE_READINESS.md`; it excludes compilation and testing from the readiness percentage and is not a guarantee or test metric.
+
+
+## Iteration 0.20.0 — QR profiles
+
+- Added QR scanning through the Google Code Scanner API. The app does not request camera permission; Google Play services handles local scanning and may download its scanner module on first use. Devices without compatible Play services can still import by link, share sheet or file.
+- Added QR preview and PNG export for individual profiles through ZXing. Payloads are capped at 1,800 UTF-8 bytes to keep QR output practical; larger configurations use JSON export.
+- QR includes profile credentials and must be treated as a secret. QR generation/scanning has source implementation only and has not been exercised on an Android device.
+- Added a user-triggered Android 13+ notification permission request and shortcut to the app notification settings. Optional libbox alerts are not a prerequisite for VPN startup.
+
+## Iteration 0.19.0 — background subscription refresh and concurrency-safe vault writes
+
+- Optional HTTPS subscription refresh is scheduled with WorkManager no more frequently than every 24 hours; jobs require network connectivity and a battery-not-low state, and Android may defer them.
+- WorkManager input stores only a subscription ID. The worker reads the current HTTPS URL from the encrypted vault, follows only credential-free HTTPS redirects, and enforces time and response-size limits.
+- UI and worker share a process-wide vault lock. UI changes are rebased field-by-field onto the latest persisted snapshot, preserving unrelated concurrent subscription updates instead of overwriting them with stale UI state.
+- The user can disable background refresh in Settings. Existing vault schema v1/v2 data migrates with the option disabled; new writes use schema v3.
+- Regression tests cover refresh/UI edit conflicts and deletion of subscriptions during a concurrent refresh. They were added but not executed.
+
+## Iteration 0.18.0 — vault and import hardening
+
+- Encrypted vault files (up to 16 MiB) and restored snapshots are size-bounded and structurally validated before persistence.
+- WireGuard IPv4/IPv6 CIDRs and endpoint hosts receive strict local parsing with no DNS lookups during validation.
+- Subscription redirects remain HTTPS-only and reject URLs that embed credentials.
+- Imported logical catch-all `direct` routes are rejected; libbox version metadata follows the installed app version.
+- Regression-test source was updated, but tests and Android compilation were not run for this checkpoint.
+

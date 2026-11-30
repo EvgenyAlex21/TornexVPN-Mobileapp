@@ -55,6 +55,7 @@ class TornexVpnService : VpnService() {
         when (intent?.action) {
             ACTION_STOP -> {
                 userRequestedStop = true
+                activeAttemptId = null // Interrupt the startup TUN wait before the worker processes teardown.
                 cancelPendingReconnect(clearSavedConfig = true)
                 worker.execute { stopEngine(STATE_DISCONNECTED, "VPN отключён пользователем", stopService = true) }
                 return START_NOT_STICKY
@@ -76,11 +77,22 @@ class TornexVpnService : VpnService() {
                 return if (runtime != null || startInProgress.get()) START_STICKY else START_NOT_STICKY
             }
             ACTION_START -> {
-                if (runtime != null) {
-                    sendState(STATE_TUN_READY, "Системный TUN уже создан; серверное соединение и передача трафика не подтверждены")
+                val suppliedConfigName = intent.getStringExtra(EXTRA_CONFIG_FILE)
+                if (runtime != null || startInProgress.get()) {
+                    suppliedConfigName?.let { VpnConfigFile.delete(this, it) }
+                    val isTunReady = connectionLifecycle.status.phase == app.tornex.vpn.connection.ConnectionPhase.TUN_READY &&
+                        runCatching { runtime?.hasTunInterface() == true }.getOrDefault(false)
+                    if (isTunReady) {
+                        sendState(STATE_TUN_READY, "Системный TUN уже создан; серверное соединение и передача трафика не подтверждены")
+                    } else {
+                        sendState(STATE_STARTING, "VPN уже запускается; повторный запуск не требуется")
+                    }
                     return START_STICKY
                 }
-                if (!startInProgress.compareAndSet(false, true)) return START_STICKY
+                if (!startInProgress.compareAndSet(false, true)) {
+                    suppliedConfigName?.let { VpnConfigFile.delete(this, it) }
+                    return START_STICKY
+                }
                 userRequestedStop = false
                 retriesScheduled = 0
                 cancelPendingReconnect(clearSavedConfig = true)
@@ -91,12 +103,14 @@ class TornexVpnService : VpnService() {
 
                 val attemptId = connectionLifecycle.beginAttempt()
                 if (attemptId == null) {
+                    suppliedConfigName?.let { VpnConfigFile.delete(this, it) }
                     startInProgress.set(false)
                     reportFailure(IllegalStateException("Предыдущая попытка VPN ещё не завершена"))
                     stopSelfResult(startId)
                     return START_NOT_STICKY
                 }
                 activeAttemptId = attemptId
+                var configFileForCleanup: String? = suppliedConfigName
                 try {
                     ensureNotificationChannel()
                     promoteToForeground("Подготовка VPN-туннеля…")
@@ -104,10 +118,12 @@ class TornexVpnService : VpnService() {
                     connectionLifecycle.onPermissionResult(attemptId, permissionGranted)
                     if (!permissionGranted) throw IllegalStateException("Системное разрешение VPN не предоставлено")
                     sendState(STATE_STARTING, "Запуск VPN-движка")
-                    val configName = intent.getStringExtra(EXTRA_CONFIG_FILE)
+                    val configName = configFileForCleanup
                         ?: throw IllegalArgumentException("Временная конфигурация VPN отсутствует")
                     worker.execute { startEngine(configName, startId, attemptId) }
+                    configFileForCleanup = null // The worker now owns and consumes this one-shot file.
                 } catch (error: Exception) {
+                    configFileForCleanup?.let { VpnConfigFile.delete(this, it) }
                     connectionLifecycle.onFailure(attemptId, safeUserError(error))
                     activeAttemptId = null
                     startInProgress.set(false)

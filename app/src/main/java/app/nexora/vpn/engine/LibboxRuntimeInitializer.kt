@@ -46,8 +46,14 @@ object LibboxRuntimeInitializer {
             setOptional(options, "setFixAndroidStack", true)
             setOptional(options, "setLogMaxLines", 300)
             setOptional(options, "setDebug", false)
-            setOptional(options, "setAppVersion", "14")
-            setOptional(options, "setAppMarketingVersion", "0.16.0")
+            val packageInfo = app.packageManager.getPackageInfo(app.packageName, 0)
+            val appVersionCode = if (android.os.Build.VERSION.SDK_INT >= 28) {
+                packageInfo.longVersionCode
+            } else {
+                @Suppress("DEPRECATION") packageInfo.versionCode.toLong()
+            }
+            setOptional(options, "setAppVersion", appVersionCode.toString())
+            setOptional(options, "setAppMarketingVersion", packageInfo.versionName ?: "0.20.0")
             setOptional(options, "setOomKillerEnabled", false)
             setOptional(options, "setPowerReportEnabled", false)
 

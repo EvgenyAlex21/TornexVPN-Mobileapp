@@ -1,5 +1,7 @@
 package app.tornex.vpn.importer
 
+import app.tornex.vpn.engine.IpLiteralParser
+import java.net.IDN
 import java.util.Base64
 
 /** Strict, dependency-light parser for standard WireGuard INI configuration files. */
@@ -68,6 +70,9 @@ object WireGuardConfigParser {
         val mtu = interfaceSection["mtu"]?.toIntOrNull() ?: 1408
         require(mtu in 576..9000) { "MTU должен быть в диапазоне 576–9000" }
         val dnsServers = splitList(interfaceSection["dns"])
+        dnsServers.forEach { server ->
+            require(isValidEndpointHost(server)) { "Некорректный DNS-сервер WireGuard: $server" }
+        }
 
         val peers = peerSections.mapIndexed { index, section ->
             val endpoint = parseEndpoint(section["endpoint"].orEmpty(), index + 1)
@@ -106,7 +111,7 @@ object WireGuardConfigParser {
             portText = value.substring(colon + 1)
         }
         val port = portText.toIntOrNull()
-        require(host.isNotBlank() && host.matches(Regex("[A-Za-z0-9._:-]+")) && port in 1..65535) {
+        require(isValidEndpointHost(host) && port in 1..65535) {
             "Некорректный Endpoint: $value"
         }
         return host to port!!
@@ -132,18 +137,34 @@ object WireGuardConfigParser {
         .map { it.trim() }
         .filter { it.isNotEmpty() }
 
+    private fun isValidEndpointHost(host: String): Boolean {
+        if (host.isBlank() || host.length > 253 || host.contains('%')) return false
+        if (host.contains(':')) {
+            return runCatching { IpLiteralParser.parse(host).address.size == 16 }.getOrDefault(false)
+        }
+        if (host.all { it.isDigit() || it == '.' }) {
+            return runCatching { IpLiteralParser.parse(host).address.size == 4 }.getOrDefault(false)
+        }
+        return runCatching {
+            val ascii = IDN.toASCII(host.trimEnd('.'), IDN.USE_STD3_ASCII_RULES)
+            ascii.isNotBlank() && ascii.length <= 253 && ascii.split('.').all { label ->
+                label.isNotEmpty() && label.length <= 63 &&
+                    label.first().isLetterOrDigit() && label.last().isLetterOrDigit() &&
+                    label.all { it.isLetterOrDigit() || it == '-' }
+            }
+        }.getOrDefault(false)
+    }
+
+    /** Strict CIDR validation uses the local numeric parser and can never perform DNS. */
     private fun isCidr(value: String): Boolean {
+        if (value.count { it == '/' } != 1) return false
         val host = value.substringBefore('/', missingDelimiterValue = "")
         val prefix = value.substringAfter('/', missingDelimiterValue = "").toIntOrNull() ?: return false
         if (host.isBlank()) return false
-        val isIpv6 = ':' in host
-        val maxPrefix = if (isIpv6) 128 else 32
-        if (prefix !in 0..maxPrefix) return false
-        return if (isIpv6) {
-            host.matches(Regex("[0-9a-fA-F:.%]+")) && host.contains(':')
-        } else {
-            val parts = host.split('.')
-            parts.size == 4 && parts.all { it.toIntOrNull()?.let { n -> n in 0..255 } == true }
-        }
+        return runCatching {
+            val address = IpLiteralParser.parse(host)
+            val maxPrefix = if (address.address.size == 4) 32 else 128
+            prefix in 0..maxPrefix
+        }.getOrDefault(false)
     }
 }

@@ -13,6 +13,7 @@ object VpnConfigFile {
     private val safeName = Regex("^[0-9a-fA-F-]{36}\\.json$")
 
     fun write(context: Context, content: String): String {
+        pruneExpired(context)
         val bytes = content.toByteArray(Charsets.UTF_8)
         require(bytes.isNotEmpty() && bytes.size <= MAX_BYTES) { "VPN-конфигурация пуста или превышает 1 МиБ" }
         val name = "${UUID.randomUUID()}.json"
@@ -56,4 +57,20 @@ object VpnConfigFile {
             if (file.parentFile == directory) file.delete()
         }
     }
+
+    /** Remove abandoned one-shot config handoffs left behind by a killed process. */
+    private fun pruneExpired(context: Context) {
+        runCatching {
+            val directory = context.cacheDir.canonicalFile
+            val cutoff = System.currentTimeMillis() - MAX_AGE_MILLIS
+            directory.listFiles()?.forEach { file ->
+                if (safeName.matches(file.name) && file.lastModified() in 1L until cutoff) {
+                    val candidate = file.canonicalFile
+                    if (candidate.parentFile == directory) candidate.delete()
+                }
+            }
+        }
+    }
+
+    private const val MAX_AGE_MILLIS = 15 * 60 * 1000L
 }

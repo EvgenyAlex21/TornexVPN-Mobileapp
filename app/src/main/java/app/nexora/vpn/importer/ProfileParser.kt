@@ -9,10 +9,11 @@ import java.util.Base64
 
 /** Parser for common share-link formats. Raw input is kept only in the encrypted vault. */
 object ProfileParser {
+    private const val MAX_IMPORTED_PROFILES = 2_000
     private val supportedSchemes = setOf("vless", "vmess", "trojan", "ss", "socks", "socks5", "hy2", "hysteria2", "tuic", "anytls")
 
     fun parseText(input: String): List<NodeProfile> {
-        val text = input.trim()
+        val text = input.trim().removePrefix("\uFEFF").trim()
         require(text.isNotEmpty()) { "Вставьте ссылку или текст подписки" }
         require(text.toByteArray(StandardCharsets.UTF_8).size <= 1_500_000) { "Импортируемый текст превышает лимит 1,5 МБ" }
 
@@ -34,6 +35,9 @@ object ProfileParser {
         }
 
         if (text.startsWith("{")) {
+            require(text.toByteArray(StandardCharsets.UTF_8).size <= 1_048_576) {
+                "Пользовательская JSON-конфигурация превышает 1 МиБ"
+            }
             val json = JSONObject(text)
             require(json.has("outbounds") || json.has("inbounds")) {
                 "JSON не похож на конфигурацию Xray или sing-box"
@@ -64,6 +68,9 @@ object ProfileParser {
                 ?: lines
         } else lines
 
+        require(candidateLines.size <= MAX_IMPORTED_PROFILES) {
+            "В одном импорте допускается не более $MAX_IMPORTED_PROFILES конфигураций"
+        }
         val parsed = mutableListOf<NodeProfile>()
         val errors = mutableListOf<String>()
         candidateLines.forEachIndexed { index, line ->
@@ -74,7 +81,7 @@ object ProfileParser {
             }
         }
         if (parsed.isEmpty()) throw IllegalArgumentException(errors.firstOrNull() ?: "Не найдены поддерживаемые ссылки")
-        return parsed
+        return parsed.distinctBy { it.rawConfig }
     }
 
     fun parseLink(raw: String): NodeProfile {

@@ -1,6 +1,8 @@
 package app.tornex.vpn
 
+import android.Manifest
 import android.content.Intent
+import android.graphics.Bitmap
 import android.content.Context
 import android.content.BroadcastReceiver
 import android.content.IntentFilter
@@ -16,6 +18,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -82,6 +85,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -91,11 +96,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.tornex.vpn.data.AppSnapshot
+import app.tornex.vpn.data.AppSettings
 import app.tornex.vpn.data.EncryptedProfileStore
+import app.tornex.vpn.data.VaultProcessLock
+import app.tornex.vpn.data.SnapshotDelta
 import app.tornex.vpn.data.EncryptedBackup
 import app.tornex.vpn.data.NodeProfile
 import app.tornex.vpn.data.SubscriptionProfile
 import app.tornex.vpn.importer.ProfileParser
+import app.tornex.vpn.qr.QrCodeEncoder
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
+import com.google.mlkit.vision.barcode.common.Barcode
 import app.tornex.vpn.diagnostics.EndpointProbe
 import app.tornex.vpn.diagnostics.toUiText
 import app.tornex.vpn.engine.LibboxConfigValidator
@@ -104,12 +116,12 @@ import app.tornex.vpn.engine.config.SingBoxConfigBuilder
 import app.tornex.vpn.engine.config.RoutingPolicyCompiler
 import app.tornex.vpn.importer.SubscriptionFetcher
 import app.tornex.vpn.subscription.SubscriptionManager
+import app.tornex.vpn.subscription.SubscriptionRefreshScheduler
 import app.tornex.vpn.platform.TornexVpnService
 import app.tornex.vpn.platform.VpnRuntimeStatus
 import app.tornex.vpn.platform.VpnConfigFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.InputStream
@@ -193,8 +205,9 @@ private val TornexColors = darkColorScheme(
 private fun TornexApp(store: EncryptedProfileStore, initialImportText: String?, onImportIntentConsumed: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val snapshotWriteMutex = remember { Mutex() }
+    val snapshotWriteMutex = remember { VaultProcessLock.mutex }
     var snapshot by remember { mutableStateOf(AppSnapshot()) }
+    var snapshotRevision by remember { mutableStateOf(0L) }
     var isLoaded by remember { mutableStateOf(false) }
     var vaultAvailable by remember { mutableStateOf(false) }
     var activeTab by remember { mutableStateOf(Tab.HOME) }
@@ -204,6 +217,14 @@ private fun TornexApp(store: EncryptedProfileStore, initialImportText: String?, 
     var isImporting by remember { mutableStateOf(false) }
     var searchText by remember { mutableStateOf("") }
     var pendingExportContent by remember { mutableStateOf<String?>(null) }
+    var qrBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var qrTitle by remember { mutableStateOf("") }
+    var notificationsAllowed by remember {
+        mutableStateOf(
+            Build.VERSION.SDK_INT < 33 ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        )
+    }
     var pendingBackupBytes by remember { mutableStateOf<ByteArray?>(null) }
     var importedBackupBytes by remember { mutableStateOf<ByteArray?>(null) }
     var backupDialogMode by remember { mutableStateOf<BackupDialogMode?>(null) }
@@ -257,6 +278,35 @@ private fun TornexApp(store: EncryptedProfileStore, initialImportText: String?, 
         }
     }
 
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        notificationsAllowed = granted
+        notifyUser(if (granted) "Уведомления разрешены" else "Уведомления отключены. Работа VPN не должна зависеть от них.")
+    }
+    val notificationSettingsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        notificationsAllowed = Build.VERSION.SDK_INT < 33 ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    }
+
+    fun openNotificationSettings() {
+        if (Build.VERSION.SDK_INT >= 26) {
+            runCatching {
+                notificationSettingsLauncher.launch(
+                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                )
+            }.onFailure { notifyUser("Не удалось открыть настройки уведомлений приложения") }
+        }
+    }
+
+    fun requestNotifications() {
+        if (Build.VERSION.SDK_INT < 33) {
+            notificationsAllowed = true
+            notifyUser("На этой версии Android отдельное разрешение на уведомления не требуется")
+            return
+        }
+        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+
     fun connectVpn() {
         val selected = snapshot.nodes.firstOrNull { it.id == snapshot.selectedNodeId } ?: snapshot.nodes.firstOrNull()
         if (selected == null) {
@@ -294,12 +344,28 @@ private fun TornexApp(store: EncryptedProfileStore, initialImportText: String?, 
     DisposableEffect(context) {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(receivedContext: Context?, intent: Intent?) {
-                if (intent?.action != TornexVpnService.ACTION_STATUS) return
-                vpnStatus = intent.getStringExtra(TornexVpnService.EXTRA_STATE) ?: TornexVpnService.STATE_FAILED
-                vpnMessage = intent.getStringExtra(TornexVpnService.EXTRA_MESSAGE).orEmpty()
+                when (intent?.action) {
+                    TornexVpnService.ACTION_STATUS -> {
+                        vpnStatus = intent.getStringExtra(TornexVpnService.EXTRA_STATE) ?: TornexVpnService.STATE_FAILED
+                        vpnMessage = intent.getStringExtra(TornexVpnService.EXTRA_MESSAGE).orEmpty()
+                    }
+                    app.tornex.vpn.subscription.SubscriptionRefreshWorker.ACTION_REFRESHED -> {
+                        scope.launch {
+                            runCatching {
+                                VaultProcessLock.mutex.withLock {
+                                    withContext(Dispatchers.IO) { store.load() }
+                                }
+                            }.onSuccess { snapshot = it }
+                                .onFailure { notifyUser("Не удалось обновить список серверов после фонового обновления") }
+                        }
+                    }
+                }
             }
         }
-        val filter = IntentFilter(TornexVpnService.ACTION_STATUS)
+        val filter = IntentFilter().apply {
+            addAction(TornexVpnService.ACTION_STATUS)
+            addAction(app.tornex.vpn.subscription.SubscriptionRefreshWorker.ACTION_REFRESHED)
+        }
         if (Build.VERSION.SDK_INT >= 33) {
             context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
         } else {
@@ -323,10 +389,15 @@ private fun TornexApp(store: EncryptedProfileStore, initialImportText: String?, 
 
     suspend fun commitSnapshot(next: AppSnapshot) {
         require(vaultAvailable) { "Хранилище не открыто; запись заблокирована" }
-        snapshotWriteMutex.withLock {
-            withContext(Dispatchers.IO) { store.save(next) }
+        val base = snapshot
+        val revision = snapshotRevision
+        val committed = snapshotWriteMutex.withLock {
+            withContext(Dispatchers.IO) {
+                val latest = store.load()
+                SnapshotDelta.rebase(base, next, latest).also(store::save)
+            }
         }
-        snapshot = next
+        if (snapshotRevision == revision) snapshot = committed
     }
 
     fun saveSnapshot(next: AppSnapshot) {
@@ -334,13 +405,24 @@ private fun TornexApp(store: EncryptedProfileStore, initialImportText: String?, 
             notifyUser("Хранилище не открыто. Запись отключена, чтобы не перезаписать недоступные данные.")
             return
         }
-        // Update the visible selection immediately; serialize writes to avoid racing atomic vault replacements.
+        // Keep the UI responsive, but rebase this edit onto the latest vault snapshot under
+        // the process-wide lock so a background subscription refresh cannot be overwritten.
+        val base = snapshot
+        val revision = snapshotRevision + 1L
+        snapshotRevision = revision
         snapshot = next
         scope.launch {
             runCatching {
                 snapshotWriteMutex.withLock {
-                    withContext(Dispatchers.IO) { store.save(next) }
+                    withContext(Dispatchers.IO) {
+                        val latest = store.load()
+                        SnapshotDelta.rebase(base, next, latest).also(store::save)
+                    }
                 }
+            }.onSuccess { committed ->
+                // A background reload may have updated the UI while this write was in flight.
+                // Update only if no newer local edit has been issued.
+                if (snapshotRevision == revision) snapshot = committed
             }.onFailure { notifyUser("Не удалось сохранить защищённое хранилище: ${it.message}") }
         }
     }
@@ -371,6 +453,46 @@ private fun TornexApp(store: EncryptedProfileStore, initialImportText: String?, 
         )
         commitSnapshot(next)
         notifyUser("Импортировано серверов: ${importedNodes.size}")
+    }
+
+    fun showNodeQr(node: NodeProfile) {
+        runCatching { QrCodeEncoder.encode(node.rawConfig) }
+            .onSuccess {
+                qrBitmap = it
+                qrTitle = node.name
+            }
+            .onFailure { notifyUser("Не удалось создать QR: ${it.message}") }
+    }
+
+    fun scanProfileQr() {
+        if (!vaultAvailable) {
+            notifyUser("Защищённое хранилище недоступно; импорт заблокирован")
+            return
+        }
+        val options = GmsBarcodeScannerOptions.Builder()
+            .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+            .enableAutoZoom()
+            .build()
+        runCatching {
+            GmsBarcodeScanning.getClient(context, options).startScan()
+                .addOnSuccessListener { barcode ->
+                    val payload = barcode.rawValue?.trim()
+                    if (payload.isNullOrBlank()) {
+                        notifyUser("QR-код не содержит текста")
+                    } else {
+                        scope.launch {
+                            runCatching { importTextNow(payload) }
+                                .onSuccess { activeTab = Tab.SERVERS }
+                                .onFailure { notifyUser("QR не содержит поддерживаемый профиль или HTTPS-подписку: ${it.message}") }
+                        }
+                    }
+                }
+                .addOnFailureListener {
+                    notifyUser("Сканер недоступен. Требуются Google Play services; импортируйте ссылку или файл вручную.")
+                }
+        }.onFailure {
+            notifyUser("Не удалось открыть сканер QR. Используйте импорт по ссылке или из файла.")
+        }
     }
 
     suspend fun refreshSubscriptionNow(subscription: SubscriptionProfile): Int {
@@ -404,6 +526,29 @@ private fun TornexApp(store: EncryptedProfileStore, initialImportText: String?, 
             }
             .onFailure { notifyUser("Хранилище не удалось открыть. Запись заблокирована, данные не сброшены: ${it.message}") }
         isLoaded = true
+    }
+
+    LaunchedEffect(
+        isLoaded,
+        vaultAvailable,
+        snapshot.settings.autoRefreshSubscriptions,
+        snapshot.subscriptions.map { it.id }
+    ) {
+        if (isLoaded && vaultAvailable) {
+            try {
+                withContext(Dispatchers.IO) {
+                    SubscriptionRefreshScheduler.sync(
+                        context = context,
+                        enabled = snapshot.settings.autoRefreshSubscriptions,
+                        subscriptionIds = snapshot.subscriptions.map { it.id }
+                    )
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                notifyUser("Не удалось настроить автообновление подписок: ${error.message}")
+            }
+        }
     }
 
     LaunchedEffect(initialImportText, isLoaded) {
@@ -442,6 +587,24 @@ private fun TornexApp(store: EncryptedProfileStore, initialImportText: String?, 
                     }
                 }.onSuccess { notifyUser("JSON сохранён. В нём есть ключи и пароли — храните файл безопасно.") }
                     .onFailure { notifyUser("Экспорт не выполнен: ${it.message}") }
+            }
+        }
+    }
+
+    val qrImageExporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { uri ->
+        val bitmap = qrBitmap
+        if (uri != null && bitmap != null) {
+            scope.launch {
+                runCatching {
+                    withContext(Dispatchers.IO) {
+                        val output = context.contentResolver.openOutputStream(uri, "w")
+                            ?: throw IllegalStateException("Не удалось создать PNG")
+                        output.use { stream ->
+                            check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)) { "Не удалось записать изображение" }
+                        }
+                    }
+                }.onSuccess { notifyUser("QR сохранён. Изображение содержит секреты профиля — храните его безопасно.") }
+                    .onFailure { notifyUser("Не удалось сохранить QR: ${it.message}") }
             }
         }
     }
@@ -571,7 +734,9 @@ private fun TornexApp(store: EncryptedProfileStore, initialImportText: String?, 
                             probingNodeId = probingNodeId,
                             probeResults = probeResults,
                             onProbe = { startEndpointProbe(it) },
-                            onImport = { showImportDialog = true }
+                            onImport = { showImportDialog = true },
+                            onScanQr = { scanProfileQr() },
+                            onQr = { node -> showNodeQr(node) }
                         )
                         Tab.ROUTING -> RoutingScreen(
                             settings = snapshot.settings,
@@ -596,6 +761,10 @@ private fun TornexApp(store: EncryptedProfileStore, initialImportText: String?, 
                         Tab.SETTINGS -> SettingsScreen(
                             snapshot = snapshot,
                             refreshingSubscriptionId = refreshingSubscriptionId,
+                            notificationsAllowed = notificationsAllowed,
+                            onRequestNotifications = { requestNotifications() },
+                            onOpenNotificationSettings = { openNotificationSettings() },
+                            onSettingsChange = { next -> saveSnapshot(snapshot.copy(settings = next)) },
                             onCreateBackup = {
                                 if (!vaultAvailable) notifyUser("Защищённое хранилище недоступно; создание копии заблокировано")
                                 else {
@@ -630,6 +799,40 @@ private fun TornexApp(store: EncryptedProfileStore, initialImportText: String?, 
                 }
             }
         }
+    }
+
+    qrBitmap?.let { bitmap ->
+        AlertDialog(
+            onDismissRequest = {
+                qrBitmap = null
+                qrTitle = ""
+            },
+            title = { Text("QR-профиль: $qrTitle") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Image(
+                        bitmap = bitmap.asImageBitmap(),
+                        contentDescription = "QR-код конфигурации $qrTitle",
+                        modifier = Modifier.fillMaxWidth().size(260.dp),
+                        contentScale = ContentScale.Fit
+                    )
+                    Text(
+                        "QR содержит адрес сервера и секретные данные профиля. Не публикуйте его и не отправляйте посторонним.",
+                        color = MaterialTheme.colorScheme.error,
+                        fontSize = 12.sp
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = { qrImageExporter.launch("tornex-profile-qr.png") }) { Text("Сохранить PNG") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                        qrBitmap = null
+                    qrTitle = ""
+                }) { Text("Закрыть") }
+            }
+        )
     }
 
     backupDialogMode?.let { mode ->
@@ -1030,7 +1233,9 @@ private fun ServersScreen(
     probingNodeId: String?,
     probeResults: Map<String, String>,
     onProbe: (NodeProfile) -> Unit,
-    onImport: () -> Unit
+    onImport: () -> Unit,
+    onScanQr: () -> Unit,
+    onQr: (NodeProfile) -> Unit
 ) {
     val filtered = snapshot.nodes.filter {
         it.name.contains(query, true) || it.host.contains(query, true) || it.protocol.contains(query, true)
@@ -1043,7 +1248,10 @@ private fun ServersScreen(
                 Text("${snapshot.nodes.size} серверов · ${snapshot.subscriptions.size} подписок", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
             Text("Проверка DNS/TCP доступности узла, не VPN-туннеля", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp)
             }
-            Button(onClick = onImport) { Icon(Icons.Default.Add, null); Spacer(Modifier.width(4.dp)); Text("Добавить") }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton(onClick = onScanQr) { Text("QR") }
+                Button(onClick = onImport) { Icon(Icons.Default.Add, null); Spacer(Modifier.width(4.dp)); Text("Добавить") }
+            }
         }
         Spacer(Modifier.height(12.dp))
         OutlinedTextField(
@@ -1074,7 +1282,8 @@ private fun ServersScreen(
                         onDelete = { onDelete(node) },
                         isProbing = probingNodeId == node.id,
                         probeSummary = probeResults[node.id],
-                        onProbe = { onProbe(node) }
+                        onProbe = { onProbe(node) },
+                        onQr = { onQr(node) }
                     )
                 }
             }
@@ -1091,7 +1300,8 @@ private fun ServerRow(
     onDelete: () -> Unit,
     isProbing: Boolean,
     probeSummary: String?,
-    onProbe: () -> Unit
+    onProbe: () -> Unit,
+    onQr: () -> Unit
 ) {
     Card(
         onClick = onClick,
@@ -1117,8 +1327,11 @@ private fun ServerRow(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                TextButton(onClick = onProbe, enabled = !isProbing) {
-                    Text(if (isProbing) "Проверка…" else "Проверить узел", fontSize = 10.sp)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = onProbe, enabled = !isProbing) {
+                        Text(if (isProbing) "Проверка…" else "Проверить узел", fontSize = 10.sp)
+                    }
+                    TextButton(onClick = onQr) { Text("QR", fontSize = 10.sp) }
                 }
             }
             IconButton(onClick = onFavorite) {
@@ -1201,13 +1414,13 @@ private fun RoutingScreen(
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), shape = RoundedCornerShape(18.dp)) {
                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Зашифрованный DNS", fontWeight = FontWeight.SemiBold)
-                    Text("Выбор DNS-over-HTTPS для конфигураций, которые используют DNS приложения.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Выбор DoH-провайдера для обычных DNS-запросов внутри VPN-туннеля.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(selected = settings.dnsMode == "cloudflare", onClick = { onSettingsChange(settings.copy(dnsMode = "cloudflare")) }, label = { Text("Cloudflare") })
                         FilterChip(selected = settings.dnsMode == "google", onClick = { onSettingsChange(settings.copy(dnsMode = "google")) }, label = { Text("Google") })
                         FilterChip(selected = settings.dnsMode == "quad9", onClick = { onSettingsChange(settings.copy(dnsMode = "quad9")) }, label = { Text("Quad9") })
                     }
-                    Text("DNS-настройка не защищает трафик до интеграции VPN-ядра; для WireGuard могут использоваться DNS-серверы из исходного .conf.", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Для поиска адреса VPN-сервера до запуска туннеля используется DoT по обычной сети. DNS из WireGuard .conf направляется через WireGuard. Реальная защита зависит от проверки ядра и устройства.", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
@@ -1330,6 +1543,10 @@ private fun FeatureInfoCard(title: String, description: String, status: String) 
 private fun SettingsScreen(
     snapshot: AppSnapshot,
     refreshingSubscriptionId: String?,
+    notificationsAllowed: Boolean,
+    onRequestNotifications: () -> Unit,
+    onOpenNotificationSettings: () -> Unit,
+    onSettingsChange: (AppSettings) -> Unit,
     onCreateBackup: () -> Unit,
     onRestoreBackup: () -> Unit,
     onDeleteSubscription: (SubscriptionProfile) -> Unit,
@@ -1352,6 +1569,29 @@ private fun SettingsScreen(
         }
         item {
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), shape = RoundedCornerShape(18.dp)) {
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Уведомления VPN-ядра", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        if (notificationsAllowed)
+                            "Разрешение доступно. Необязательные уведомления ядра могут отображаться; системное уведомление VPN-сервиса регулируется Android отдельно."
+                        else
+                            "Разрешение Android 13+ не предоставлено. Необязательные уведомления ядра будут скрыты; VPN не должен зависеть от этого разрешения. Если системный запрос больше не появляется, включите уведомления Tornex в настройках Android.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 12.sp
+                    )
+                    if (!notificationsAllowed) {
+                        OutlinedButton(onClick = onRequestNotifications, modifier = Modifier.fillMaxWidth()) {
+                            Text("Запросить разрешение")
+                        }
+                        TextButton(onClick = onOpenNotificationSettings, modifier = Modifier.fillMaxWidth()) {
+                            Text("Открыть настройки уведомлений Android")
+                        }
+                    }
+                }
+            }
+        }
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), shape = RoundedCornerShape(18.dp)) {
                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Резервная копия", fontWeight = FontWeight.SemiBold)
                     Text(
@@ -1369,11 +1609,33 @@ private fun SettingsScreen(
             }
         }
         item {
-            FeatureInfoCard(
-                "Подписки",
-                "Сохранено подписок: ${snapshot.subscriptions.size}. Обновление выполняется вручную по HTTPS; при успешном обновлении старые узлы подписки заменяются новыми.",
-                "Ручное обновление"
-            )
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), shape = RoundedCornerShape(18.dp)) {
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Автообновление подписок", fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "${snapshot.subscriptions.size} подписок · HTTPS · примерно раз в сутки",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 11.sp
+                            )
+                        }
+                        Switch(
+                            checked = snapshot.settings.autoRefreshSubscriptions,
+                            onCheckedChange = { enabled -> onSettingsChange(snapshot.settings.copy(autoRefreshSubscriptions = enabled)) },
+                            enabled = snapshot.subscriptions.isNotEmpty()
+                        )
+                    }
+                    Text(
+                        if (snapshot.settings.autoRefreshSubscriptions)
+                            "Обновление выполняется в фоне при доступной сети и неразряженной батарее. Система Android может сдвигать фактическое время запуска."
+                        else
+                            "Выключено. Подписки можно обновлять вручную в списке ниже.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 12.sp
+                    )
+                }
+            }
         }
         if (snapshot.subscriptions.isEmpty()) {
             item { Text("Пока нет сохранённых подписок.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp) }
@@ -1409,7 +1671,7 @@ private fun SettingsScreen(
             FeatureInfoCard("Сетевое ядро", "Android PlatformInterface и CommandServer связаны в исходниках. Настоящий AAR libbox 1.14.4 в архив не вложен; JNI, создание TUN и передача трафика ещё не подтверждены.", "Ожидает AAR")
         }
         item {
-            FeatureInfoCard("Версия", "Tornex VPN 0.16.0 · Android 8.0+ · Kotlin / Jetpack Compose.", "Source build")
+            FeatureInfoCard("Версия", "Tornex VPN 0.20.0 · Android 8.0+ · Kotlin / Jetpack Compose.", "Source build")
         }
     }
 }

@@ -16,7 +16,7 @@ object SubscriptionFetcher {
         require(current.scheme.equals("https", ignoreCase = true)) {
             "Подписки принимаются только по HTTPS"
         }
-        require(!current.host.isNullOrBlank()) { "Некорректный URL подписки" }
+        require(!current.host.isNullOrBlank() && current.userInfo == null) { "Некорректный URL подписки" }
 
         repeat(MAX_REDIRECTS + 1) { redirectCount ->
             val connection = URL(current.toString()).openConnection() as HttpsURLConnection
@@ -25,7 +25,7 @@ object SubscriptionFetcher {
                 connection.readTimeout = 15_000
                 connection.instanceFollowRedirects = false
                 connection.setRequestProperty("Accept", "text/plain, application/json, */*")
-                connection.setRequestProperty("User-Agent", "TornexVPN/0.9.0 Android")
+                connection.setRequestProperty("User-Agent", "TornexVPN/0.20.0 Android")
                 connection.connect()
                 val status = connection.responseCode
                 if (status in 300..399) {
@@ -33,9 +33,10 @@ object SubscriptionFetcher {
                     val location = connection.getHeaderField("Location")
                         ?: throw IllegalArgumentException("Сервер прислал перенаправление без адреса")
                     current = current.resolve(location)
-                    require(current.scheme.equals("https", ignoreCase = true)) {
-                        "Перенаправление на небезопасный HTTP-адрес заблокировано"
+                    require(current.scheme.equals("https", ignoreCase = true) && !current.host.isNullOrBlank()) {
+                        "Перенаправление должно вести на корректный HTTPS-адрес"
                     }
+                    require(current.userInfo == null) { "URL подписки не должен содержать логин или пароль" }
                     return@repeat
                 }
                 require(status in 200..299) { "Сервер подписки ответил HTTP $status" }
