@@ -84,7 +84,7 @@ internal fun RoutingScreen(
                 Text("Какие приложения идут через VPN", fontWeight = FontWeight.SemiBold, color = Nx.Text)
                 Column(Modifier.padding(vertical = 12.dp)) {
                     NxSegmented(
-                        options = listOf("Все", "Только выбранные", "Исключить"),
+                        options = listOf("Выкл.", "Вкл.", "Обход"),
                         selectedIndex = modes.indexOf(mode).coerceAtLeast(0),
                         onSelect = { onSettingsChange(settings.copy(routingMode = modes[it])) }
                     )
@@ -253,6 +253,28 @@ internal fun SettingsScreen(
             }
         }
         item {
+            NxCard(onClick = { onOpenPage(SettingsPage.PING) }) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Пинг", fontWeight = FontWeight.SemiBold, color = Nx.Text)
+                        Text("TCP, системный ICMP, Proxy GET/HEAD, тайм-аут и URL теста", fontSize = 12.sp, color = Nx.Muted)
+                    }
+                    Text("›", color = Nx.Violet, fontSize = 24.sp)
+                }
+            }
+        }
+        item {
+            NxCard(onClick = { onOpenPage(SettingsPage.STATISTICS) }) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Статистика", fontWeight = FontWeight.SemiBold, color = Nx.Text)
+                        Text("Время соединения, скорость и общий трафик VPN", fontSize = 12.sp, color = Nx.Muted)
+                    }
+                    Text("›", color = Nx.Violet, fontSize = 24.sp)
+                }
+            }
+        }
+        item {
             NxCard(onClick = { onOpenPage(SettingsPage.APP) }) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -323,7 +345,7 @@ internal fun SettingsScreen(
             NxCard {
                 NxSwitchRow(
                     "Автообновление",
-                    if (snapshot.settings.autoRefreshSubscriptions) "Каждые ${snapshot.settings.subscriptionRefreshIntervalMinutes} мин при сети и неразряженной батарее" else "Выключено — обновляйте вручную",
+                    if (snapshot.settings.autoRefreshSubscriptions) "Каждые ${(snapshot.settings.subscriptionRefreshIntervalMinutes / 60).coerceIn(1, 730)} ч при сети и неразряженной батарее" else "Выключено — обновляйте вручную",
                     snapshot.settings.autoRefreshSubscriptions,
                     onChange = { onSettingsChange(snapshot.settings.copy(autoRefreshSubscriptions = it)) },
                     enabled = snapshot.subscriptions.isNotEmpty()

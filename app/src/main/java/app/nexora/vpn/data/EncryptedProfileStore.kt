@@ -205,8 +205,8 @@ class EncryptedProfileStore(private val directory: File) {
         require(latencyUri != null && latencyUri.scheme.equals("https", true) && !latencyUri.host.isNullOrBlank() && latencyUri.userInfo == null) {
             "URL проверки задержки должен быть HTTPS без логина и пароля"
         }
-        require(snapshot.settings.subscriptionRefreshIntervalMinutes in 15..10080) {
-            "Интервал автообновления должен быть от 15 минут до 7 дней"
+        require(snapshot.settings.subscriptionRefreshIntervalMinutes in 60..43800) {
+            "Интервал автообновления должен быть от 1 до 730 часов"
         }
         require(snapshot.settings.mtu in 1280..9000) { "MTU должен находиться в диапазоне 1280–9000" }
         validateCidr(snapshot.settings.tunIpv4Cidr, expectedBytes = 4)
@@ -236,6 +236,14 @@ class EncryptedProfileStore(private val directory: File) {
         require(snapshot.settings.tlsFragmentMode in setOf("record", "hello")) { "Некорректный режим TLS-фрагментации" }
         require(snapshot.settings.vlessPacketEncoding in setOf("xudp", "packetaddr", "disabled")) { "Некорректное кодирование UDP-пакетов VLESS" }
         require(snapshot.settings.themeMode in setOf("system", "dark", "light")) { "Некорректная тема приложения" }
+        require(snapshot.settings.pingMethod in setOf("tcp", "icmp", "proxy_get", "proxy_head")) { "Некорректный способ проверки задержки" }
+        require(snapshot.settings.pingMode in setOf("default", "double", "keepalive")) { "Некорректный режим проверки задержки" }
+        require(snapshot.settings.pingTimeoutSeconds in 3..30) { "Тайм-аут ping должен быть от 3 до 30 секунд" }
+        require(snapshot.settings.subscriptionRequestTimeoutSeconds in 5..60) { "Тайм-аут подписки должен быть от 5 до 60 секунд" }
+        require(snapshot.settings.subscriptionUserAgent.length in 1..256 && snapshot.settings.subscriptionUserAgent.none { it == '\r' || it == '\n' }) { "Некорректный User-Agent подписки" }
+        require(snapshot.settings.uiFontScale in 0.85f..1.3f) { "Масштаб шрифта должен быть от 85% до 130%" }
+        val pingUri = runCatching { java.net.URI(snapshot.settings.pingTestUrl) }.getOrNull()
+        require(pingUri?.scheme.equals("https", true) && !pingUri?.host.isNullOrBlank() && pingUri?.userInfo == null) { "URL проверки ping должен быть корректным HTTPS-адресом" }
         require(snapshot.settings.routeRules.map { it.id }.distinct().size == snapshot.settings.routeRules.size) { "Повторяющиеся ID правил маршрутизации" }
         snapshot.settings.routeRules.forEach { rule ->
             require(rule.id.isNotBlank() && rule.id.length <= 128) { "Некорректный ID правила маршрутизации" }
@@ -309,6 +317,10 @@ class EncryptedProfileStore(private val directory: File) {
                     })
                 }
                 subscription.webPageUrl?.let { put("webPageUrl", it) }
+            put("pinned", subscription.pinned)
+            put("hideServers", subscription.hideServers)
+            put("allowInsecureTls", subscription.allowInsecureTls)
+            put("sendHwidCookie", subscription.sendHwidCookie)
             })
         }
         val settings = JSONObject().apply {
@@ -326,7 +338,20 @@ class EncryptedProfileStore(private val directory: File) {
             put("serverPingFilter", normalizeStoredPingFilter(snapshot.settings.serverPingFilter))
             put("latencyTestUrl", snapshot.settings.latencyTestUrl.take(2048))
             put("autoRefreshOnLaunch", snapshot.settings.autoRefreshOnLaunch)
-            put("subscriptionRefreshIntervalMinutes", snapshot.settings.subscriptionRefreshIntervalMinutes.coerceIn(15, 10080))
+            put("subscriptionRefreshIntervalMinutes", snapshot.settings.subscriptionRefreshIntervalMinutes.coerceIn(60, 43800))
+            put("notifyOnSubscriptionUpdate", snapshot.settings.notifyOnSubscriptionUpdate)
+            put("subscriptionUserAgent", snapshot.settings.subscriptionUserAgent.take(256))
+            put("subscriptionRequestTimeoutSeconds", snapshot.settings.subscriptionRequestTimeoutSeconds.coerceIn(5, 60))
+            put("sendHwidInCookie", snapshot.settings.sendHwidInCookie)
+            put("pingOnLaunch", snapshot.settings.pingOnLaunch)
+            put("connectToLastUsed", snapshot.settings.connectToLastUsed)
+            put("allowCollapseSubscriptions", snapshot.settings.allowCollapseSubscriptions)
+            put("pingMethod", snapshot.settings.pingMethod)
+            put("pingMode", snapshot.settings.pingMode)
+            put("pingTimeoutSeconds", snapshot.settings.pingTimeoutSeconds.coerceIn(3, 30))
+            put("pingTestUrl", snapshot.settings.pingTestUrl.take(2048))
+            put("pingResultSortOrder", snapshot.settings.pingResultSortOrder)
+            put("uiFontScale", snapshot.settings.uiFontScale.toDouble().coerceIn(0.85, 1.3))
             put("sniffingEnabled", snapshot.settings.sniffingEnabled)
             put("mtu", snapshot.settings.mtu.coerceIn(1280, 9000))
             put("tunIpv4Cidr", snapshot.settings.tunIpv4Cidr)
@@ -349,6 +374,7 @@ class EncryptedProfileStore(private val directory: File) {
             put("trafficPresetId", snapshot.settings.trafficPresetId.take(64))
             put("localDnsEnabled", snapshot.settings.localDnsEnabled)
             put("fakeDnsEnabled", snapshot.settings.fakeDnsEnabled)
+            put("useImportedJsonDns", snapshot.settings.useImportedJsonDns)
             put("remoteDnsProtocol", snapshot.settings.remoteDnsProtocol)
             put("remoteDnsAddress", snapshot.settings.remoteDnsAddress.take(253))
             put("remoteDnsServerName", snapshot.settings.remoteDnsServerName.take(253))
@@ -387,7 +413,7 @@ class EncryptedProfileStore(private val directory: File) {
                 }
             })
         }
-        root.put("schemaVersion", 9)
+        root.put("schemaVersion", 10)
         root.put("nodes", nodes)
         root.put("subscriptions", subscriptions)
         root.put("settings", settings)
@@ -403,6 +429,7 @@ class EncryptedProfileStore(private val directory: File) {
     }
 
     private fun normalizeStoredServerSortOrder(value: String): String = when (value.trim().lowercase()) {
+        "none" -> "none"
         "ping" -> "ping"
         "name" -> "name"
         else -> "default"
@@ -428,7 +455,7 @@ class EncryptedProfileStore(private val directory: File) {
     private fun decodeSnapshot(raw: String): AppSnapshot {
         val root = JSONObject(raw)
         val schemaVersion = root.optInt("schemaVersion", -1)
-        require(schemaVersion in 1..9) { "Неподдерживаемая версия хранилища" }
+        require(schemaVersion in 1..10) { "Неподдерживаемая версия хранилища" }
         val nodes = mutableListOf<NodeProfile>()
         val nodeArray = root.optJSONArray("nodes") ?: JSONArray()
         for (i in 0 until nodeArray.length()) {
@@ -467,7 +494,11 @@ class EncryptedProfileStore(private val directory: File) {
                 updatedAt = item.optLong("updatedAt", 0L),
                 nodeIds = (0 until ids.length()).map { ids.getString(it) },
                 usage = usage,
-                webPageUrl = item.optString("webPageUrl").takeIf { value -> value.isNotBlank() && value != "null" }
+                webPageUrl = item.optString("webPageUrl").takeIf { value -> value.isNotBlank() && value != "null" },
+                pinned = item.optBoolean("pinned", false),
+                hideServers = item.optBoolean("hideServers", false),
+                allowInsecureTls = item.optBoolean("allowInsecureTls", false),
+                sendHwidCookie = item.optBoolean("sendHwidCookie", false)
             )
         }
         val settingsJson = root.optJSONObject("settings") ?: JSONObject()
@@ -492,7 +523,20 @@ class EncryptedProfileStore(private val directory: File) {
                 .takeIf { value -> runCatching { java.net.URI(value) }.getOrNull()?.let { it.scheme.equals("https", true) && !it.host.isNullOrBlank() && it.userInfo == null } == true }
                 ?.take(2048) ?: "https://www.gstatic.com/generate_204",
             autoRefreshOnLaunch = settingsJson.optBoolean("autoRefreshOnLaunch", false),
-            subscriptionRefreshIntervalMinutes = settingsJson.optInt("subscriptionRefreshIntervalMinutes", 1440).coerceIn(15, 10080),
+            subscriptionRefreshIntervalMinutes = settingsJson.optInt("subscriptionRefreshIntervalMinutes", 1440).coerceIn(60, 43800),
+            notifyOnSubscriptionUpdate = settingsJson.optBoolean("notifyOnSubscriptionUpdate", false),
+            subscriptionUserAgent = settingsJson.optString("subscriptionUserAgent", "TornexVPN/0.28.1 Android").replace(Regex("[\\r\\n]"), " ").take(256).ifBlank { "TornexVPN/0.28.1 Android" },
+            subscriptionRequestTimeoutSeconds = settingsJson.optInt("subscriptionRequestTimeoutSeconds", 15).coerceIn(5, 60),
+            sendHwidInCookie = settingsJson.optBoolean("sendHwidInCookie", false),
+            pingOnLaunch = settingsJson.optBoolean("pingOnLaunch", false),
+            connectToLastUsed = settingsJson.optBoolean("connectToLastUsed", true),
+            allowCollapseSubscriptions = settingsJson.optBoolean("allowCollapseSubscriptions", true),
+            pingMethod = settingsJson.optString("pingMethod", "tcp").takeIf { it in setOf("tcp", "icmp", "proxy_get", "proxy_head") } ?: "tcp",
+            pingMode = settingsJson.optString("pingMode", "default").takeIf { it in setOf("default", "double", "keepalive") } ?: "default",
+            pingTimeoutSeconds = settingsJson.optInt("pingTimeoutSeconds", 5).coerceIn(3, 30),
+            pingTestUrl = settingsJson.optString("pingTestUrl", "https://www.gstatic.com/generate_204").takeIf { value -> runCatching { java.net.URI(value) }.getOrNull()?.let { it.scheme.equals("https", true) && !it.host.isNullOrBlank() && it.userInfo == null } == true }?.take(2048) ?: "https://www.gstatic.com/generate_204",
+            pingResultSortOrder = settingsJson.optString("pingResultSortOrder", "time").takeIf { it in setOf("time", "name") } ?: "time",
+            uiFontScale = settingsJson.optDouble("uiFontScale", 1.0).toFloat().coerceIn(0.85f, 1.3f),
             sniffingEnabled = settingsJson.optBoolean("sniffingEnabled", true),
             mtu = settingsJson.optInt("mtu", 1400).coerceIn(1280, 9000),
             tunIpv4Cidr = settingsJson.optString("tunIpv4Cidr", "172.19.0.1/30").take(64).ifBlank { "172.19.0.1/30" },
@@ -515,6 +559,7 @@ class EncryptedProfileStore(private val directory: File) {
             trafficPresetId = settingsJson.optString("trafficPresetId", "basic").take(64),
             localDnsEnabled = settingsJson.optBoolean("localDnsEnabled", false),
             fakeDnsEnabled = settingsJson.optBoolean("fakeDnsEnabled", false),
+            useImportedJsonDns = settingsJson.optBoolean("useImportedJsonDns", false),
             remoteDnsProtocol = settingsJson.optString("remoteDnsProtocol", "https").takeIf { it in setOf("https", "tls", "quic", "h3", "udp") } ?: "https",
             remoteDnsAddress = settingsJson.optString("remoteDnsAddress", when (settingsJson.optString("dnsMode", "cloudflare")) { "google" -> "8.8.8.8"; "quad9" -> "9.9.9.9"; else -> "1.1.1.1" }).take(253),
             remoteDnsServerName = settingsJson.optString("remoteDnsServerName", when (settingsJson.optString("dnsMode", "cloudflare")) { "google" -> "dns.google"; "quad9" -> "dns.quad9.net"; else -> "cloudflare-dns.com" }).take(253).ifBlank { "cloudflare-dns.com" },

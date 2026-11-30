@@ -3,6 +3,8 @@ package app.tornex.vpn.diagnostics
 import app.tornex.vpn.data.NodeProfile
 import java.net.ConnectException
 import java.net.InetAddress
+import java.net.HttpURLConnection
+import java.net.URL
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
@@ -25,6 +27,9 @@ sealed interface EndpointProbeResult {
         val dnsMillis: Long,
         val note: String = "UDP-порт нельзя достоверно проверить обычным TCP-тестом"
     ) : EndpointProbeResult
+
+    /** Android's system reachability API; it may fall back to TCP when ICMP is unavailable. */
+    data class IcmpReachable(val resolvedAddress: String, val elapsedMillis: Long, val systemFallbackPossible: Boolean = true) : EndpointProbeResult
 
     data class Failed(val reason: String) : EndpointProbeResult
 }
@@ -96,6 +101,88 @@ object EndpointProbe {
         }
     }
 
+    fun probeIcmp(
+        profile: NodeProfile,
+        timeoutMillis: Int = 5_000,
+        resolver: HostResolver = HostResolver { InetAddress.getAllByName(it).toList() },
+        clock: MonotonicClock = MonotonicClock { System.nanoTime() }
+    ): EndpointProbeResult {
+        if (profile.host.isBlank()) return EndpointProbeResult.Failed("У профиля нет адреса сервера")
+        if (timeoutMillis !in 250..30_000) return EndpointProbeResult.Failed("Некорректный тайм-аут проверки")
+        val address = try {
+            resolver.resolve(profile.host).firstOrNull()
+                ?: return EndpointProbeResult.Failed("DNS не вернул IP-адрес")
+        } catch (_: Exception) {
+            return EndpointProbeResult.Failed("Не удалось разрешить адрес сервера")
+        }
+        val started = clock.nanoTime()
+        return try {
+            if (!address.isReachable(timeoutMillis)) {
+                EndpointProbeResult.Failed("ICMP/system reachability не получил ответ; Android может блокировать echo")
+            } else {
+                EndpointProbeResult.IcmpReachable(address.hostAddress.orEmpty(), elapsedMillis(started, clock.nanoTime()))
+            }
+        } catch (_: SecurityException) {
+            EndpointProbeResult.Failed("Android запретил системную проверку доступности")
+        } catch (_: Exception) {
+            EndpointProbeResult.Failed("Системная проверка доступности не выполнена")
+        }
+    }
+
+    /**
+     * Tests an HTTPS endpoint through the device's currently active routing path. When
+     * Tornex's VpnService is active, Android routes this app request through that tunnel.
+     * It does not create temporary tunnels and therefore is not a per-profile proxy ping.
+     */
+    fun probeCurrentTunnelHttp(
+        urlText: String,
+        method: String,
+        timeoutMillis: Int = 5_000,
+        repeats: Int = 1,
+        keepAlive: Boolean = false
+    ): Long {
+        require(method == "GET" || method == "HEAD") { "Поддерживаются только GET и HEAD" }
+        require(timeoutMillis in 250..30_000) { "Некорректный тайм-аут HTTP-проверки" }
+        require(repeats in 1..2) { "Допускается один или два запроса" }
+        val uri = java.net.URI(urlText)
+        require(uri.scheme.equals("https", true) && !uri.host.isNullOrBlank() && uri.userInfo == null) {
+            "URL проверки должен использовать HTTPS и не содержать учётных данных"
+        }
+        var best = Long.MAX_VALUE
+        repeat(repeats) {
+            val connection = URL(uri.toString()).openConnection() as HttpURLConnection
+            var reusableForKeepAlive = false
+            try {
+                connection.requestMethod = method
+                connection.connectTimeout = timeoutMillis
+                connection.readTimeout = timeoutMillis
+                // Redirects are rejected: a test URL must not silently switch hosts or schemes.
+                connection.instanceFollowRedirects = false
+                connection.useCaches = false
+                connection.setRequestProperty("Cache-Control", "no-cache, no-store")
+                connection.setRequestProperty("Pragma", "no-cache")
+                connection.setRequestProperty("Connection", if (keepAlive) "keep-alive" else "close")
+                connection.setRequestProperty("User-Agent", "Tornex-Ping/1.0 Android")
+                val started = System.nanoTime()
+                val status = connection.responseCode
+                val elapsed = elapsedMillis(started, System.nanoTime())
+                require(status in 200..299) { "HTTP endpoint вернул статус $status" }
+                // Consume the entity so HttpURLConnection can return a keep-alive socket
+                // to its connection pool for the next same-host request.
+                val body = runCatching { connection.inputStream }.getOrNull()
+                body?.use { stream ->
+                    val buffer = ByteArray(4096)
+                    while (stream.read(buffer) >= 0) Unit
+                }
+                reusableForKeepAlive = keepAlive
+                best = minOf(best, elapsed)
+            } finally {
+                if (!reusableForKeepAlive) connection.disconnect()
+            }
+        }
+        return best
+    }
+
     private fun elapsedMillis(startNanos: Long, endNanos: Long): Long =
         ((endNanos - startNanos).coerceAtLeast(0L) / 1_000_000L)
 }
@@ -103,11 +190,13 @@ object EndpointProbe {
 /** A comparable endpoint latency exists only for a completed TCP handshake. */
 fun EndpointProbeResult.latencyMillisOrNull(): Long? = when (this) {
     is EndpointProbeResult.TcpReachable -> connectMillis
+    is EndpointProbeResult.IcmpReachable -> elapsedMillis
     is EndpointProbeResult.DnsResolved, is EndpointProbeResult.Failed -> null
 }
 
 fun EndpointProbeResult.toUiText(): String = when (this) {
     is EndpointProbeResult.TcpReachable -> "TCP ${connectMillis} мс · DNS ${dnsMillis} мс · $resolvedAddress"
     is EndpointProbeResult.DnsResolved -> "DNS ${dnsMillis} мс · $resolvedAddress · UDP-порт не проверен"
+    is EndpointProbeResult.IcmpReachable -> "ICMP/system ${elapsedMillis} мс · $resolvedAddress · Android fallback возможен"
     is EndpointProbeResult.Failed -> "Ошибка: $reason"
 }

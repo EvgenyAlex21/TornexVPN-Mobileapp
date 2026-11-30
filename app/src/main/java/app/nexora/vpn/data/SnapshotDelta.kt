@@ -97,7 +97,11 @@ object SnapshotDelta {
                     updatedAt = if (value.updatedAt != original.updatedAt) value.updatedAt else current.updatedAt,
                     nodeIds = rebasedNodeIds,
                     usage = if (value.usage != original.usage) value.usage else current.usage,
-                    webPageUrl = if (value.webPageUrl != original.webPageUrl) value.webPageUrl else current.webPageUrl
+                    webPageUrl = if (value.webPageUrl != original.webPageUrl) value.webPageUrl else current.webPageUrl,
+                    pinned = if (value.pinned != original.pinned) value.pinned else current.pinned,
+                    hideServers = if (value.hideServers != original.hideServers) value.hideServers else current.hideServers,
+                    allowInsecureTls = if (value.allowInsecureTls != original.allowInsecureTls) value.allowInsecureTls else current.allowInsecureTls,
+                    sendHwidCookie = if (value.sendHwidCookie != original.sendHwidCookie) value.sendHwidCookie else current.sendHwidCookie
                 )
                 if (index >= 0) result[index] = merged else result += merged
             }
@@ -121,6 +125,19 @@ object SnapshotDelta {
         latencyTestUrl = if (edited.latencyTestUrl != base.latencyTestUrl) edited.latencyTestUrl else latest.latencyTestUrl,
         autoRefreshOnLaunch = if (edited.autoRefreshOnLaunch != base.autoRefreshOnLaunch) edited.autoRefreshOnLaunch else latest.autoRefreshOnLaunch,
         subscriptionRefreshIntervalMinutes = if (edited.subscriptionRefreshIntervalMinutes != base.subscriptionRefreshIntervalMinutes) edited.subscriptionRefreshIntervalMinutes else latest.subscriptionRefreshIntervalMinutes,
+        notifyOnSubscriptionUpdate = if (edited.notifyOnSubscriptionUpdate != base.notifyOnSubscriptionUpdate) edited.notifyOnSubscriptionUpdate else latest.notifyOnSubscriptionUpdate,
+        subscriptionUserAgent = if (edited.subscriptionUserAgent != base.subscriptionUserAgent) edited.subscriptionUserAgent else latest.subscriptionUserAgent,
+        subscriptionRequestTimeoutSeconds = if (edited.subscriptionRequestTimeoutSeconds != base.subscriptionRequestTimeoutSeconds) edited.subscriptionRequestTimeoutSeconds else latest.subscriptionRequestTimeoutSeconds,
+        sendHwidInCookie = if (edited.sendHwidInCookie != base.sendHwidInCookie) edited.sendHwidInCookie else latest.sendHwidInCookie,
+        pingOnLaunch = if (edited.pingOnLaunch != base.pingOnLaunch) edited.pingOnLaunch else latest.pingOnLaunch,
+        connectToLastUsed = if (edited.connectToLastUsed != base.connectToLastUsed) edited.connectToLastUsed else latest.connectToLastUsed,
+        allowCollapseSubscriptions = if (edited.allowCollapseSubscriptions != base.allowCollapseSubscriptions) edited.allowCollapseSubscriptions else latest.allowCollapseSubscriptions,
+        pingMethod = if (edited.pingMethod != base.pingMethod) edited.pingMethod else latest.pingMethod,
+        pingMode = if (edited.pingMode != base.pingMode) edited.pingMode else latest.pingMode,
+        pingTimeoutSeconds = if (edited.pingTimeoutSeconds != base.pingTimeoutSeconds) edited.pingTimeoutSeconds else latest.pingTimeoutSeconds,
+        pingTestUrl = if (edited.pingTestUrl != base.pingTestUrl) edited.pingTestUrl else latest.pingTestUrl,
+        pingResultSortOrder = if (edited.pingResultSortOrder != base.pingResultSortOrder) edited.pingResultSortOrder else latest.pingResultSortOrder,
+        uiFontScale = if (edited.uiFontScale != base.uiFontScale) edited.uiFontScale else latest.uiFontScale,
         sniffingEnabled = if (edited.sniffingEnabled != base.sniffingEnabled) edited.sniffingEnabled else latest.sniffingEnabled,
         mtu = if (edited.mtu != base.mtu) edited.mtu else latest.mtu,
         tunIpv4Cidr = if (edited.tunIpv4Cidr != base.tunIpv4Cidr) edited.tunIpv4Cidr else latest.tunIpv4Cidr,
@@ -145,6 +162,7 @@ object SnapshotDelta {
         trafficPresetId = if (edited.trafficPresetId != base.trafficPresetId) edited.trafficPresetId else latest.trafficPresetId,
         localDnsEnabled = if (edited.localDnsEnabled != base.localDnsEnabled) edited.localDnsEnabled else latest.localDnsEnabled,
         fakeDnsEnabled = if (edited.fakeDnsEnabled != base.fakeDnsEnabled) edited.fakeDnsEnabled else latest.fakeDnsEnabled,
+        useImportedJsonDns = if (edited.useImportedJsonDns != base.useImportedJsonDns) edited.useImportedJsonDns else latest.useImportedJsonDns,
         remoteDnsProtocol = if (edited.remoteDnsProtocol != base.remoteDnsProtocol) edited.remoteDnsProtocol else latest.remoteDnsProtocol,
         remoteDnsAddress = if (edited.remoteDnsAddress != base.remoteDnsAddress) edited.remoteDnsAddress else latest.remoteDnsAddress,
         remoteDnsServerName = if (edited.remoteDnsServerName != base.remoteDnsServerName) edited.remoteDnsServerName else latest.remoteDnsServerName,

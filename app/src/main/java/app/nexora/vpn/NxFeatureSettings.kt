@@ -89,7 +89,7 @@ private fun FeaturePage(title: String, subtitle: String, onBack: () -> Unit, con
 
 @Composable
 internal fun SubscriptionSettingsPage(settings: AppSettings, onSettingsChange: (AppSettings) -> Unit, onBack: () -> Unit) {
-    var intervalText by remember(settings.subscriptionRefreshIntervalMinutes) { mutableStateOf(settings.subscriptionRefreshIntervalMinutes.toString()) }
+    var intervalText by remember(settings.subscriptionRefreshIntervalMinutes) { mutableStateOf((settings.subscriptionRefreshIntervalMinutes / 60).coerceIn(1, 730).toString()) }
     var intervalError by remember { mutableStateOf<String?>(null) }
     FeaturePage("Настройки подписок", "Фоновое обновление и правила обновления", onBack) {
         NxCard {
@@ -105,28 +105,90 @@ internal fun SubscriptionSettingsPage(settings: AppSettings, onSettingsChange: (
                 settings.autoRefreshOnLaunch,
                 onChange = { onSettingsChange(settings.copy(autoRefreshOnLaunch = it)) }
             )
+            NxSwitchRow(
+                "Уведомлять об успешном обновлении",
+                "Показывать системное уведомление после фонового обновления подписки. Требуется разрешение уведомлений Android.",
+                settings.notifyOnSubscriptionUpdate,
+                onChange = { onSettingsChange(settings.copy(notifyOnSubscriptionUpdate = it)) }
+            )
+            NxSwitchRow(
+                "Пинговать при открытии",
+                "Запустить endpoint-проверку после загрузки хранилища. Для GET/HEAD используйте отдельную проверку активного туннеля.",
+                settings.pingOnLaunch,
+                onChange = { onSettingsChange(settings.copy(pingOnLaunch = it)) }
+            )
+            NxSwitchRow(
+                "Подключаться при открытии",
+                "Автоматически подключать последний выбранный сервер после открытия Tornex.",
+                settings.autoConnectOnLaunch,
+                onChange = { onSettingsChange(settings.copy(autoConnectOnLaunch = it)) }
+            )
+            NxSwitchRow(
+                "Подключаться к последнему использованному",
+                "Если выключено, при автоподключении выбирается первый сервер списка.",
+                settings.connectToLastUsed,
+                onChange = { onSettingsChange(settings.copy(connectToLastUsed = it)) },
+                enabled = settings.autoConnectOnLaunch
+            )
+            NxSwitchRow(
+                "Разрешить сворачивание подписок",
+                "Показывать управление сворачиванием групп серверов по каждой подписке.",
+                settings.allowCollapseSubscriptions,
+                onChange = { onSettingsChange(settings.copy(allowCollapseSubscriptions = it)) }
+            )
         }
         NxCard {
-            Text("Интервал автообновления, минут", color = Nx.Text, fontWeight = FontWeight.SemiBold)
-            Text("Минимум 15 минут — ограничение периодических задач Android WorkManager. Значение по умолчанию: 1440 минут (24 часа).", color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp, bottom = 10.dp))
+            Text("Интервал автообновления, часов", color = Nx.Text, fontWeight = FontWeight.SemiBold)
+            Text("От 1 до 730 часов. Android WorkManager может запускать периодическую задачу с задержкой из-за режима энергосбережения и ограничений фоновой работы. Значение по умолчанию: 24 часа.", color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp, bottom = 10.dp))
             OutlinedTextField(
                 value = intervalText,
                 onValueChange = { intervalText = it.filter(Char::isDigit).take(5); intervalError = null },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                label = { Text("Минуты") },
+                label = { Text("Часы (1–730)") },
                 colors = nxFieldColors()
             )
             intervalError?.let { Text(it, color = Nx.Red, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp)) }
             NxPrimaryButton("Сохранить интервал", {
                 val value = intervalText.toIntOrNull()
-                if (value == null || value !in 15..10080) intervalError = "Введите число от 15 до 10080"
+                if (value == null || value !in 1..730) intervalError = "Введите число от 1 до 730 часов"
                 else {
-                    onSettingsChange(settings.copy(subscriptionRefreshIntervalMinutes = value))
+                    onSettingsChange(settings.copy(subscriptionRefreshIntervalMinutes = value * 60))
                     intervalError = null
                 }
             }, Modifier.fillMaxWidth())
+        }
+        var userAgentText by remember(settings.subscriptionUserAgent) { mutableStateOf(settings.subscriptionUserAgent) }
+        var timeoutText by remember(settings.subscriptionRequestTimeoutSeconds) { mutableStateOf(settings.subscriptionRequestTimeoutSeconds.toString()) }
+        NxCard {
+            Text("HTTP-запрос подписки", color = Nx.Text, fontWeight = FontWeight.SemiBold)
+            OutlinedTextField(
+                value = userAgentText,
+                onValueChange = { userAgentText = it.take(256).replace(Regex("[\\r\\n]"), " ") },
+                modifier = Modifier.fillMaxWidth(), singleLine = true,
+                label = { Text("User-Agent") }, colors = nxFieldColors()
+            )
+            OutlinedTextField(
+                value = timeoutText,
+                onValueChange = { timeoutText = it.filter(Char::isDigit).take(2) },
+                modifier = Modifier.fillMaxWidth(), singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                label = { Text("Тайм-аут, секунд (5–60)") }, colors = nxFieldColors()
+            )
+            NxPrimaryButton("Сохранить HTTP-настройки", {
+                val seconds = timeoutText.toIntOrNull()
+                if (userAgentText.isNotBlank() && seconds != null && seconds in 5..60) {
+                    onSettingsChange(settings.copy(subscriptionUserAgent = userAgentText.trim(), subscriptionRequestTimeoutSeconds = seconds))
+                }
+            }, Modifier.fillMaxWidth(), enabled = userAgentText.isNotBlank() && timeoutText.toIntOrNull() in 5..60)
+            NxSwitchRow(
+                "Отправлять HWID в Cookie",
+                "По согласию передавать случайный ID установки в Cookie HWID. По умолчанию выключено; не является обходом ограничений провайдера.",
+                settings.sendHwidInCookie,
+                { onSettingsChange(settings.copy(sendHwidInCookie = it)) }
+            )
+            Text("Значение User-Agent отправляется только HTTPS-серверам подписок. HWID не передаётся, если переключатель выключен.", color = Nx.Muted, fontSize = 10.sp, modifier = Modifier.padding(top = 4.dp))
         }
         NxCard(borderColor = Nx.Amber.copy(alpha = 0.4f)) {
             Text("Безопасность HTTPS", color = Nx.Text, fontWeight = FontWeight.SemiBold)
@@ -257,8 +319,9 @@ internal fun TrafficSettingsPage(settings: AppSettings, onSettingsChange: (AppSe
         NxCard {
             Text("DNS", color = Nx.Text, fontWeight = FontWeight.SemiBold)
             Text("Внутренний локальный resolver, Fake DNS и транспорт внешнего DNS для sing-box 1.14. Bootstrap DNS используется для первичного разрешения адреса прокси.", color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
-            NxSwitchRow("Использовать локальный DNS", "Разрешать запросы системным resolver устройства вместо внешнего DNS внутри туннеля.", settings.localDnsEnabled, { onSettingsChange(settings.copy(localDnsEnabled = it)) })
-            NxSwitchRow("Использовать Fake DNS", "Возвращать fake-IP диапазоны 198.18.0.0/15 и 2001:2::/48 для A/AAAA запросов и связывать их с исходными доменами.", settings.fakeDnsEnabled, { onSettingsChange(settings.copy(fakeDnsEnabled = it)) })
+            NxSwitchRow("Использовать DNS из JSON", "Только для профилей custom JSON: сохранить их dns.servers, dns.rules, dns.final и strategy. Tornex добавит только bootstrap DNS для разрешения адреса прокси. При включении локальный/Fake DNS Tornex для этих профилей не подмешивается.", settings.useImportedJsonDns, { onSettingsChange(settings.copy(useImportedJsonDns = it)) })
+            NxSwitchRow("Использовать локальный DNS", "Разрешать запросы системным resolver устройства вместо внешнего DNS внутри туннеля. При включённом «DNS из JSON» для custom JSON этот параметр не применяется.", settings.localDnsEnabled, { onSettingsChange(settings.copy(localDnsEnabled = it)) }, enabled = !settings.useImportedJsonDns)
+            NxSwitchRow("Использовать Fake DNS", "Возвращать fake-IP диапазоны 198.18.0.0/15 и 2001:2::/48 для A/AAAA запросов и связывать их с исходными доменами. При включённом «DNS из JSON» для custom JSON этот параметр не применяется.", settings.fakeDnsEnabled, { onSettingsChange(settings.copy(fakeDnsEnabled = it)) }, enabled = !settings.useImportedJsonDns)
             Text("Транспорт удалённого DNS", color = Nx.Text, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp, bottom = 8.dp))
             NxSegmented(listOf("DoH", "DoT", "DoQ", "DoH3", "UDP"), listOf("https", "tls", "quic", "h3", "udp").indexOf(settings.remoteDnsProtocol).coerceAtLeast(0)) {
                 onSettingsChange(settings.copy(remoteDnsProtocol = listOf("https", "tls", "quic", "h3", "udp")[it]))
@@ -381,7 +444,11 @@ internal fun AppPreferencesPage(settings: AppSettings, onSettingsChange: (AppSet
             NxSegmented(listOf("Системная", "Тёмная", "Светлая"), listOf("system", "dark", "light").indexOf(settings.themeMode).coerceAtLeast(0)) {
                 onSettingsChange(settings.copy(themeMode = listOf("system", "dark", "light")[it]))
             }
-            Text("Интерфейс локализован на русский язык. Переключатель языка появится после добавления полного набора переводов; неработающий выбор языка не показывается.", color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+            Text("Размер шрифта", color = Nx.Text, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp))
+            NxSegmented(listOf("85%", "100%", "115%", "130%"), listOf(0.85f, 1.0f, 1.15f, 1.3f).indexOf(settings.uiFontScale).coerceAtLeast(0)) {
+                onSettingsChange(settings.copy(uiFontScale = listOf(0.85f, 1.0f, 1.15f, 1.3f)[it]))
+            }
+            Text("Язык интерфейса: русский. Английский перевод пока не включён, поэтому недоступный переключатель языка не показывается.", color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
         }
     }
 }

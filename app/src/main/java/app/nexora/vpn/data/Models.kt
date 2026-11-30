@@ -30,7 +30,14 @@ data class SubscriptionProfile(
     val updatedAt: Long = System.currentTimeMillis(),
     val nodeIds: List<String> = emptyList(),
     val usage: SubscriptionUsage? = null,
-    val webPageUrl: String? = null
+    val webPageUrl: String? = null,
+    val pinned: Boolean = false,
+    /** Hide this subscription's node rows while retaining quota and expiry details. */
+    val hideServers: Boolean = false,
+    /** Per-subscription opt-in; still affects only the HTTPS subscription request. */
+    val allowInsecureTls: Boolean = false,
+    /** Send a stable random installation token in Cookie only when explicitly enabled. */
+    val sendHwidCookie: Boolean = false
 )
 
 data class TrafficRouteRule(
@@ -79,6 +86,22 @@ data class AppSettings(
     // Subscription refresh behavior. WorkManager's minimum periodic interval is 15 minutes.
     val autoRefreshOnLaunch: Boolean = false,
     val subscriptionRefreshIntervalMinutes: Int = 1440,
+    val notifyOnSubscriptionUpdate: Boolean = false,
+    /** Custom HTTP User-Agent for subscription fetches. */
+    val subscriptionUserAgent: String = "TornexVPN/0.28.1 Android",
+    val subscriptionRequestTimeoutSeconds: Int = 15,
+    val sendHwidInCookie: Boolean = false,
+    val pingOnLaunch: Boolean = false,
+    val connectToLastUsed: Boolean = true,
+    val allowCollapseSubscriptions: Boolean = true,
+    /** tcp, icmp, proxy_get, proxy_head. HTTP modes test only the currently active VPN tunnel. */
+    val pingMethod: String = "tcp",
+    /** default, double, keepalive */
+    val pingMode: String = "default",
+    val pingTimeoutSeconds: Int = 5,
+    val pingTestUrl: String = "https://www.gstatic.com/generate_204",
+    val pingResultSortOrder: String = "time",
+    val uiFontScale: Float = 1.0f,
     // sing-box traffic/core options consumed by SingBoxConfigBuilder.
     val sniffingEnabled: Boolean = true,
     val mtu: Int = 1400,
@@ -108,6 +131,8 @@ data class AppSettings(
     // DNS options supported by sing-box 1.14.x.
     val localDnsEnabled: Boolean = false,
     val fakeDnsEnabled: Boolean = false,
+    /** For JSON profiles, preserve their DNS servers/rules/final instead of applying Tornex DNS overrides. */
+    val useImportedJsonDns: Boolean = false,
     val remoteDnsProtocol: String = "https",
     val remoteDnsAddress: String = "1.1.1.1",
     val remoteDnsServerName: String = "cloudflare-dns.com",
@@ -170,6 +195,7 @@ internal fun vpnRuntimeConfigChanged(previous: AppSettings, current: AppSettings
         previous.latencyTestUrl != current.latencyTestUrl ||
         previous.localDnsEnabled != current.localDnsEnabled ||
         previous.fakeDnsEnabled != current.fakeDnsEnabled ||
+        previous.useImportedJsonDns != current.useImportedJsonDns ||
         previous.remoteDnsProtocol != current.remoteDnsProtocol ||
         previous.remoteDnsAddress != current.remoteDnsAddress ||
         previous.remoteDnsServerName != current.remoteDnsServerName ||

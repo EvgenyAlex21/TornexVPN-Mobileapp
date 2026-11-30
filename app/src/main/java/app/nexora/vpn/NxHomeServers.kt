@@ -35,6 +35,8 @@ import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material3.DropdownMenu
@@ -58,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.tornex.vpn.data.AppSnapshot
 import app.tornex.vpn.data.NodeProfile
+import app.tornex.vpn.data.SubscriptionProfile
 import app.tornex.vpn.platform.TornexVpnService
 
 private fun protocolColor(protocol: String): Color = when (protocol.uppercase()) {
@@ -296,7 +299,12 @@ internal fun ServersScreen(
     onImportClipboard: () -> Unit,
     onScanQr: () -> Unit,
     onQr: (NodeProfile) -> Unit,
-    onManageAction: (String) -> Unit
+    onManageAction: (String) -> Unit,
+    allowCollapseSubscriptions: Boolean = true,
+    onUpdateSubscription: (SubscriptionProfile) -> Unit = {},
+    onRefreshSubscription: (SubscriptionProfile) -> Unit = {},
+    onPingSubscription: (SubscriptionProfile) -> Unit = {},
+    onDeleteSubscription: (SubscriptionProfile) -> Unit = {}
 ) {
     val queryFiltered = snapshot.nodes.filter {
         it.name.contains(query, true) || it.host.contains(query, true) || it.protocol.contains(query, true)
@@ -321,15 +329,20 @@ internal fun ServersScreen(
         "name" -> compareBy<NodeProfile> { it.name.lowercase() }
         else -> compareByDescending<NodeProfile> { it.favorite }.thenBy { it.name.lowercase() }
     }
+    fun applyNodeSort(nodes: List<NodeProfile>): List<NodeProfile> =
+        if (sortMode == "none") nodes else nodes.sortedWith(order)
     val byId = filtered.associateBy { it.id }
-    val sections = snapshot.subscriptions.mapNotNull { sub ->
-        val list = sub.nodeIds.mapNotNull { byId[it] }.sortedWith(order)
+    val sections = snapshot.subscriptions.sortedByDescending { it.pinned }.mapNotNull { sub ->
+        val list = applyNodeSort(sub.nodeIds.mapNotNull { byId[it] })
         if (list.isEmpty()) null else sub to list
     }
     val knownSubscriptionIds = snapshot.subscriptions.map { it.id }.toSet()
-    val standalone = filtered.filter { it.subscriptionId == null || it.subscriptionId !in knownSubscriptionIds }.sortedWith(order)
+    val standalone = applyNodeSort(filtered.filter { it.subscriptionId == null || it.subscriptionId !in knownSubscriptionIds })
     val measured = snapshot.nodes.count { it.id in pingMsByNode }
     var managementMenuExpanded by remember { mutableStateOf(false) }
+    var subscriptionMenuId by remember { mutableStateOf<String?>(null) }
+    var collapsedSubscriptionIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var editingSubscription by remember { mutableStateOf<SubscriptionProfile?>(null) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -405,9 +418,10 @@ internal fun ServersScreen(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    FilterChip(selected = sortMode == "default", onClick = { onSortModeChange("default") }, label = { Text("Избранные") })
+                    FilterChip(selected = sortMode == "none", onClick = { onSortModeChange("none") }, label = { Text("Без сортировки") })
                     FilterChip(selected = sortMode == "ping", onClick = { onSortModeChange("ping") }, label = { Text("По пингу") })
-                    FilterChip(selected = sortMode == "name", onClick = { onSortModeChange("name") }, label = { Text("По имени") })
+                    FilterChip(selected = sortMode == "name", onClick = { onSortModeChange("name") }, label = { Text("По алфавиту") })
+                    FilterChip(selected = sortMode == "default", onClick = { onSortModeChange("default") }, label = { Text("Избранные") })
                 }
             }
         }
@@ -451,19 +465,49 @@ internal fun ServersScreen(
             item(key = "sub-${subscription.id}") {
                 Column(Modifier.padding(top = 8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (allowCollapseSubscriptions && !subscription.hideServers) {
+                            TextButton(onClick = {
+                                collapsedSubscriptionIds = if (subscription.id in collapsedSubscriptionIds) collapsedSubscriptionIds - subscription.id else collapsedSubscriptionIds + subscription.id
+                            }) { Text(if (subscription.id in collapsedSubscriptionIds) "▸" else "▾", color = Nx.Violet) }
+                        }
                         NxSectionLabel(subscription.name, Modifier.weight(1f))
+                        if (subscription.pinned) NxPill("ЗАКРЕПЛЕНО", Nx.Violet)
                         Text("${nodes.size}", fontSize = 11.sp, color = Nx.Muted)
+                        IconButton(onClick = { onRefreshSubscription(subscription) }) {
+                            Icon(Icons.Default.Refresh, contentDescription = "Обновить подписку ${subscription.name}", tint = Nx.Violet)
+                        }
+                        IconButton(onClick = { onPingSubscription(subscription) }, enabled = nodes.none { it.id in probingNodeIds } && !isProbingAll) {
+                            Icon(Icons.Default.Speed, contentDescription = "Проверить серверы подписки ${subscription.name}", tint = Nx.Cyan)
+                        }
+                        Box {
+                            IconButton(onClick = { subscriptionMenuId = subscription.id }) {
+                                Icon(Icons.Default.MoreVert, contentDescription = "Действия с подпиской", tint = Nx.Muted)
+                            }
+                            DropdownMenu(expanded = subscriptionMenuId == subscription.id, onDismissRequest = { subscriptionMenuId = null }) {
+                                DropdownMenuItem(text = { Text("Обновить подписку") }, onClick = { subscriptionMenuId = null; onRefreshSubscription(subscription) })
+                                DropdownMenuItem(text = { Text("Проверить серверы") }, onClick = { subscriptionMenuId = null; onPingSubscription(subscription) })
+                                DropdownMenuItem(text = { Text("Редактировать") }, onClick = { subscriptionMenuId = null; editingSubscription = subscription })
+                                DropdownMenuItem(text = { Text(if (subscription.pinned) "Открепить" else "Закрепить") }, onClick = { subscriptionMenuId = null; onUpdateSubscription(subscription.copy(pinned = !subscription.pinned)) })
+                                DropdownMenuItem(text = { Text(if (subscription.hideServers) "Показать серверы" else "Скрыть серверы") }, onClick = { subscriptionMenuId = null; onUpdateSubscription(subscription.copy(hideServers = !subscription.hideServers)) })
+                                DropdownMenuItem(text = { Text("Удалить подписку", color = Nx.Red) }, onClick = { subscriptionMenuId = null; onDeleteSubscription(subscription) })
+                            }
+                        }
                     }
                     SubscriptionUsageDetails(subscription.usage, subscription.webPageUrl, compact = true)
+                    if (subscription.hideServers || (allowCollapseSubscriptions && subscription.id in collapsedSubscriptionIds)) {
+                        Text("Серверы скрыты · ${nodes.size}", color = Nx.Muted, fontSize = 11.sp, modifier = Modifier.padding(start = 4.dp, top = 5.dp))
+                    }
                 }
             }
-            items(nodes, key = { "n-${it.id}" }) { node ->
-                ServerRow(
-                    node, node.id == snapshot.selectedNodeId,
-                    { onSelect(node) }, { onFavorite(node) }, { onDelete(node) },
-                    node.id in probingNodeIds, probeResults[node.id], pingMsByNode[node.id],
-                    { onProbe(node) }, { onQr(node) }, settingsScrollLongNames
-                )
+            if (!subscription.hideServers && (!allowCollapseSubscriptions || subscription.id !in collapsedSubscriptionIds)) {
+                items(nodes, key = { "n-${it.id}" }) { node ->
+                    ServerRow(
+                        node, node.id == snapshot.selectedNodeId,
+                        { onSelect(node) }, { onFavorite(node) }, { onDelete(node) },
+                        node.id in probingNodeIds, probeResults[node.id], pingMsByNode[node.id],
+                        { onProbe(node) }, { onQr(node) }, settingsScrollLongNames
+                    )
+                }
             }
         }
         if (standalone.isNotEmpty()) {
@@ -477,6 +521,13 @@ internal fun ServersScreen(
                 )
             }
         }
+    }
+    editingSubscription?.let { subscription ->
+        SubscriptionEditorDialog(
+            subscription = subscription,
+            onDismiss = { editingSubscription = null },
+            onSave = { updated -> onUpdateSubscription(updated); editingSubscription = null }
+        )
     }
 }
 

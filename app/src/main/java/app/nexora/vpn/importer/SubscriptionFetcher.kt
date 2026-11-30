@@ -26,7 +26,17 @@ object SubscriptionFetcher {
     /** Backwards-compatible body-only helper. */
     fun fetch(urlText: String, allowInsecureTls: Boolean = false): String = fetchWithMetadata(urlText, allowInsecureTls).body
 
-    fun fetchWithMetadata(urlText: String, allowInsecureTls: Boolean = false): FetchedSubscription {
+    fun fetchWithMetadata(
+        urlText: String,
+        allowInsecureTls: Boolean = false,
+        userAgent: String = "TornexVPN Android",
+        hwidCookie: String? = null,
+        timeoutSeconds: Int = 15
+    ): FetchedSubscription {
+        require(timeoutSeconds in 5..60) { "Тайм-аут загрузки подписки должен быть от 5 до 60 секунд" }
+        val safeUserAgent = userAgent.replace(Regex("[\\r\\n]"), " ").trim().take(256)
+        require(safeUserAgent.isNotBlank()) { "User-Agent подписки не должен быть пустым" }
+        val originalHost = URI(urlText).host?.lowercase()
         var current = URI(urlText)
         require(current.scheme.equals("https", ignoreCase = true)) {
             "Подписки принимаются только по HTTPS"
@@ -37,12 +47,17 @@ object SubscriptionFetcher {
             val connection = URL(current.toString()).openConnection() as HttpsURLConnection
             try {
                 if (allowInsecureTls) configureInsecureTlsForThisConnection(connection)
-                connection.connectTimeout = 12_000
-                connection.readTimeout = 15_000
+                connection.connectTimeout = timeoutSeconds * 1_000
+                connection.readTimeout = timeoutSeconds * 1_000
                 connection.instanceFollowRedirects = false
                 connection.setRequestProperty("Accept", "text/plain, application/json, */*")
                 connection.setRequestProperty("Accept-Encoding", "identity")
-                connection.setRequestProperty("User-Agent", "TornexVPN/0.22.0 Android")
+                connection.setRequestProperty("User-Agent", safeUserAgent)
+                // HWID is deliberately opt-in and never forwarded across a host-changing redirect.
+                if (!hwidCookie.isNullOrBlank() && current.host.equals(originalHost, ignoreCase = true)) {
+                    val safeCookie = hwidCookie.replace(Regex("[\\r\\n;]"), "").take(160)
+                    if (safeCookie.isNotBlank()) connection.setRequestProperty("Cookie", safeCookie)
+                }
                 connection.connect()
                 val status = connection.responseCode
                 if (status in 300..399) {

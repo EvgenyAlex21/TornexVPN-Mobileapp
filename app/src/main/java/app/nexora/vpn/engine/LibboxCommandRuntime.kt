@@ -17,12 +17,21 @@ internal data class LibboxTrafficStats(
     val downloadTotalBytes: Long
 )
 
+/** Per-outbound traffic attributed from libbox connection snapshots, not inferred from UID totals. */
+internal data class LibboxTrafficBreakdown(
+    val proxyUploadBytes: Long,
+    val proxyDownloadBytes: Long,
+    val directUploadBytes: Long,
+    val directDownloadBytes: Long
+)
+
 internal class LibboxCommandRuntime(
     private val context: Context,
     private val service: VpnService,
     private val onNativeStop: () -> Unit,
     private val onNativeReload: () -> Unit,
     private val onTraffic: (LibboxTrafficStats?) -> Unit,
+    private val onTrafficBreakdown: (LibboxTrafficBreakdown?) -> Unit,
     private val onLatency: (Long?) -> Unit
 ) {
     private val androidPlatform = AndroidLibboxPlatform(service)
@@ -31,6 +40,19 @@ internal class LibboxCommandRuntime(
     private var platformProxy: Any? = null
     private var statsClient: Any? = null
     private var statsHandlerProxy: Any? = null
+    private var connectionClosedEventType: Int? = null
+    private val connectionTrafficLock = Any()
+    private val connectionTrafficById = mutableMapOf<String, ConnectionTrafficSnapshot>()
+    private var proxyUploadBytes = 0L
+    private var proxyDownloadBytes = 0L
+    private var directUploadBytes = 0L
+    private var directDownloadBytes = 0L
+
+    private data class ConnectionTrafficSnapshot(
+        val route: String,
+        val uploadBytes: Long,
+        val downloadBytes: Long
+    )
 
     fun start(config: String) {
         check(commandServer == null) { "libbox CommandServer уже запущен" }
@@ -81,7 +103,16 @@ internal class LibboxCommandRuntime(
         statsClient?.let { client -> runCatching { invoke(client, "disconnect") } }
         statsClient = null
         statsHandlerProxy = null
+        connectionClosedEventType = null
         onTraffic(null)
+        onTrafficBreakdown(null)
+        synchronized(connectionTrafficLock) {
+            connectionTrafficById.clear()
+            proxyUploadBytes = 0L
+            proxyDownloadBytes = 0L
+            directUploadBytes = 0L
+            directDownloadBytes = 0L
+        }
         onLatency(null)
         val server = commandServer
         commandServer = null
@@ -101,10 +132,14 @@ internal class LibboxCommandRuntime(
             val optionsType = Class.forName("io.nekohasekai.libbox.CommandClientOptions", true, loader)
             val clientType = Class.forName("io.nekohasekai.libbox.CommandClient", true, loader)
             val libboxType = Class.forName("io.nekohasekai.libbox.Libbox", true, loader)
+            connectionClosedEventType = libboxType.fields.firstOrNull { it.name == "ConnectionEventClosed" }
+                ?.let { (it.get(null) as? Number)?.toInt() }
             val commandField = libboxType.fields.firstOrNull { it.name == "CommandStatus" }
                 ?: throw IllegalStateException("libbox не экспортирует CommandStatus")
             val command = (commandField.get(null) as Number).toInt()
             val groupCommand = libboxType.fields.firstOrNull { it.name == "CommandGroup" }
+                ?.let { (it.get(null) as? Number)?.toInt() }
+            val connectionsCommand = libboxType.fields.firstOrNull { it.name == "CommandConnections" }
                 ?.let { (it.get(null) as? Number)?.toInt() }
             val options = optionsType.getDeclaredConstructor().newInstance()
             val addCommand = optionsType.methods.firstOrNull {
@@ -112,10 +147,19 @@ internal class LibboxCommandRuntime(
             } ?: throw IllegalStateException("libbox не экспортирует CommandClientOptions.addCommand")
             addCommand.invoke(options, command)
             groupCommand?.let { addCommand.invoke(options, it) }
+            connectionsCommand?.let { addCommand.invoke(options, it) }
             optionsType.methods.firstOrNull {
                 (it.name == "setStatusInterval" || it.name == "SetStatusInterval") && it.parameterCount == 1
             }?.invoke(options, 1_000_000_000L)
 
+            synchronized(connectionTrafficLock) {
+                connectionTrafficById.clear()
+                proxyUploadBytes = 0L
+                proxyDownloadBytes = 0L
+                directUploadBytes = 0L
+                directDownloadBytes = 0L
+            }
+            onTrafficBreakdown(LibboxTrafficBreakdown(0L, 0L, 0L, 0L))
             val handler = Proxy.newProxyInstance(loader, arrayOf(handlerType)) { proxy, method, args ->
                 when (method.name) {
                     "toString" -> "TornexLibboxStatsHandler"
@@ -140,6 +184,10 @@ internal class LibboxCommandRuntime(
                         args?.firstOrNull()?.let { groups -> onLatency(readLatencyFromGroups(groups)) }
                         null
                     }
+                    "writeConnectionEvents" -> {
+                        args?.firstOrNull()?.let { events -> runCatching { readConnectionEvents(events, connectionClosedEventType) } }
+                        null
+                    }
                     else -> null // Other command streams are intentionally not subscribed.
                 }
             }
@@ -159,9 +207,96 @@ internal class LibboxCommandRuntime(
         }.onFailure {
             // Do not fail a VPN connection just because optional live statistics are unavailable.
             onTraffic(null)
+            onTrafficBreakdown(null)
         }
     }
 
+    /** Consume libbox per-connection snapshots and accumulate their counter deltas by outbound. */
+    private fun readConnectionEvents(events: Any, closedEventType: Int?) {
+        fun noArg(target: Any, vararg names: String): Any? {
+            val method = LibboxReflection.findMethod(target, names.toList(), emptyArray(), ignoreCase = true) ?: return null
+            return runCatching { method.invoke(target) }.getOrNull()
+        }
+        fun iteratorHasNext(iterator: Any): Boolean =
+            (noArg(iterator, "hasNext", "HasNext") as? Boolean) == true
+        fun iteratorNext(iterator: Any): Any? = noArg(iterator, "next", "Next")
+        val iterator = noArg(events, "iterator", "Iterator") ?: return
+        val reset = readBoolean(events, "reset", "Reset")
+        var shouldPublish = false
+        synchronized(connectionTrafficLock) {
+            if (reset) {
+                connectionTrafficById.clear()
+                proxyUploadBytes = 0L
+                proxyDownloadBytes = 0L
+                directUploadBytes = 0L
+                directDownloadBytes = 0L
+                shouldPublish = true
+            }
+            while (iteratorHasNext(iterator)) {
+                val event = iteratorNext(iterator) ?: continue
+                val connection = noArg(event, "connection", "getConnection", "Connection") ?: continue
+                val id = readString(connection, "id", "ID")
+                    .ifBlank { readString(event, "id", "ID") }
+                if (id.isBlank()) continue
+                val outbound = readString(connection, "outbound", "Outbound").lowercase()
+                val outboundType = readString(connection, "outboundType", "OutboundType").lowercase()
+                val route = when {
+                    outbound == "direct" || outboundType == "direct" -> "direct"
+                    outbound == "block" || outboundType == "block" -> "block"
+                    outbound.isNotBlank() || outboundType.isNotBlank() -> "proxy"
+                    else -> "unknown"
+                }
+                val upload = readLong(connection, "uplinkTotal", "UplinkTotal").coerceAtLeast(0L)
+                val download = readLong(connection, "downlinkTotal", "DownlinkTotal").coerceAtLeast(0L)
+                val previous = connectionTrafficById[id]
+                if (previous != null) {
+                    val uploadDelta = (upload - previous.uploadBytes).coerceAtLeast(0L)
+                    val downloadDelta = (download - previous.downloadBytes).coerceAtLeast(0L)
+                    when (previous.route) {
+                        "direct" -> {
+                            directUploadBytes = saturatingAdd(directUploadBytes, uploadDelta)
+                            directDownloadBytes = saturatingAdd(directDownloadBytes, downloadDelta)
+                        }
+                        "proxy" -> {
+                            proxyUploadBytes = saturatingAdd(proxyUploadBytes, uploadDelta)
+                            proxyDownloadBytes = saturatingAdd(proxyDownloadBytes, downloadDelta)
+                        }
+                    }
+                    if (route != previous.route && route in setOf("direct", "proxy")) {
+                        // Route changes are rare for a connection; assign only future bytes to the new route.
+                        connectionTrafficById[id] = ConnectionTrafficSnapshot(route, upload, download)
+                    }
+                } else {
+                    // A first snapshot may already carry bytes when the CommandClient attaches.
+                    when (route) {
+                        "direct" -> {
+                            directUploadBytes = saturatingAdd(directUploadBytes, upload)
+                            directDownloadBytes = saturatingAdd(directDownloadBytes, download)
+                        }
+                        "proxy" -> {
+                            proxyUploadBytes = saturatingAdd(proxyUploadBytes, upload)
+                            proxyDownloadBytes = saturatingAdd(proxyDownloadBytes, download)
+                        }
+                    }
+                    connectionTrafficById[id] = ConnectionTrafficSnapshot(route, upload, download)
+                }
+                val closedAt = readLong(connection, "closedAt", "ClosedAt")
+                if ((closedEventType != null && readLong(event, "type", "Type").toInt() == closedEventType) || closedAt > 0L) {
+                    connectionTrafficById.remove(id)
+                }
+                shouldPublish = true
+            }
+        }
+        if (shouldPublish) {
+            val snapshot = synchronized(connectionTrafficLock) {
+                LibboxTrafficBreakdown(proxyUploadBytes, proxyDownloadBytes, directUploadBytes, directDownloadBytes)
+            }
+            onTrafficBreakdown(snapshot)
+        }
+    }
+
+    private fun saturatingAdd(left: Long, right: Long): Long =
+        if (right > 0L && left > Long.MAX_VALUE - right) Long.MAX_VALUE else left + right
 
     private fun readLatencyFromGroups(iterator: Any): Long? {
         fun method(target: Any, vararg names: String): java.lang.reflect.Method? =

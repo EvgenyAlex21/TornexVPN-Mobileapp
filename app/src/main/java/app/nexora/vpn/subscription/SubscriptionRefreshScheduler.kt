@@ -22,7 +22,7 @@ object SubscriptionRefreshScheduler {
             return
         }
 
-        val interval = intervalMinutes.coerceIn(15, 10080).toLong()
+        val interval = intervalMinutes.coerceIn(60, 43800).toLong()
         val desired = subscriptionIds.distinct().toSet()
         val existingIds = manager.getWorkInfosByTag(TAG).get()
             .flatMap { it.tags }

@@ -22,6 +22,7 @@ import app.tornex.vpn.connection.ReconnectPolicy
 import app.tornex.vpn.data.EncryptedProfileStore
 import app.tornex.vpn.engine.LibboxCommandRuntime
 import app.tornex.vpn.engine.LibboxTrafficStats
+import app.tornex.vpn.engine.LibboxTrafficBreakdown
 import app.tornex.vpn.engine.config.SingBoxConfigBuilder
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -206,6 +207,7 @@ class TornexVpnService : VpnService() {
                     }
                 },
                 onTraffic = ::handleNativeTrafficStats,
+                onTrafficBreakdown = ::handleNativeTrafficBreakdown,
                 onLatency = ::handleNativeLatency
             )
             runtime = instance
@@ -465,6 +467,19 @@ class TornexVpnService : VpnService() {
         publishTraffic(available = true, rxBps = rxRate, txBps = txRate, source = SOURCE_UID_ESTIMATE)
     }
 
+    private fun handleNativeTrafficBreakdown(stats: LibboxTrafficBreakdown?) {
+        val intent = Intent(ACTION_TRAFFIC)
+            .setPackage(packageName)
+            .putExtra(EXTRA_BREAKDOWN_AVAILABLE, stats != null)
+        stats?.let {
+            intent.putExtra(EXTRA_PROXY_RX_BYTES, it.proxyDownloadBytes.coerceAtLeast(0L))
+                .putExtra(EXTRA_PROXY_TX_BYTES, it.proxyUploadBytes.coerceAtLeast(0L))
+                .putExtra(EXTRA_DIRECT_RX_BYTES, it.directDownloadBytes.coerceAtLeast(0L))
+                .putExtra(EXTRA_DIRECT_TX_BYTES, it.directUploadBytes.coerceAtLeast(0L))
+        }
+        sendBroadcast(intent)
+    }
+
     private fun handleNativeLatency(latencyMillis: Long?) {
         sendBroadcast(
             Intent(ACTION_LATENCY)
@@ -697,6 +712,11 @@ class TornexVpnService : VpnService() {
         const val EXTRA_RX_BPS = "rx_bytes_per_second"
         const val EXTRA_TX_BPS = "tx_bytes_per_second"
         const val EXTRA_TRAFFIC_SOURCE = "traffic_source"
+        const val EXTRA_BREAKDOWN_AVAILABLE = "traffic_breakdown_available"
+        const val EXTRA_PROXY_RX_BYTES = "proxy_rx_bytes"
+        const val EXTRA_PROXY_TX_BYTES = "proxy_tx_bytes"
+        const val EXTRA_DIRECT_RX_BYTES = "direct_rx_bytes"
+        const val EXTRA_DIRECT_TX_BYTES = "direct_tx_bytes"
         const val EXTRA_LATENCY_MS = "latency_ms"
         const val SOURCE_LIBBOX = "libbox"
         const val SOURCE_UID_ESTIMATE = "uid_estimate"

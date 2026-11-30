@@ -373,6 +373,39 @@ PersistentKeepalive = 25
         assertTrue(error.message.orEmpty().contains("отключает проверку TLS-сертификата"))
     }
 
+
+    @Test
+    fun preservesImportedJsonDnsWhenExplicitlyRequested() {
+        val custom = NodeProfile(
+            name = "Custom DNS source",
+            protocol = "JSON",
+            host = "",
+            port = 0,
+            rawConfig = """{"inbounds":[{"type":"tun","tag":"tun-in"}],"outbounds":[{"type":"vless","tag":"proxy","server":"edge.example","server_port":443,"uuid":"11111111-1111-1111-1111-111111111111"},{"type":"direct","tag":"direct"}],"dns":{"servers":[{"type":"https","tag":"provider-doh","server":"resolver.example","server_port":443}],"rules":[{"domain_suffix":["internal.example"],"action":"route","server":"provider-doh"}],"final":"provider-doh","strategy":"ipv6_only"},"route":{"final":"proxy"}}"""
+        )
+        val config = JSONObject(SingBoxConfigBuilder.build(custom, AppSettings(
+            useImportedJsonDns = true,
+            dnsStrategy = "prefer_ipv4",
+            remoteDnsAddress = "1.1.1.1",
+            fakeDnsEnabled = true,
+            localDnsEnabled = true
+        )))
+        val dns = config.getJSONObject("dns")
+        val servers = dns.getJSONArray("servers")
+        assertEquals(2, servers.length()) // imported resolver + bootstrap only
+        assertEquals("provider-doh", dns.getString("final"))
+        assertEquals("ipv6_only", dns.getString("strategy"))
+        assertEquals("provider-doh", dns.getJSONArray("rules").getJSONObject(0).getString("server"))
+        // Imported external resolvers remain selected, but secure transports are forced
+        // through the proxy outbound and may never disable certificate verification.
+        val importedResolver = servers.getJSONObject(0)
+        assertEquals("proxy", importedResolver.getString("detour"))
+        assertEquals("resolver.example", importedResolver.getJSONObject("tls").getString("server_name"))
+        assertTrue(importedResolver.getJSONObject("tls").getBoolean("enabled"))
+        assertFalse(importedResolver.getJSONObject("tls").getBoolean("insecure"))
+        assertEquals("tornex-bootstrap-dot", config.getJSONObject("route").getString("default_domain_resolver"))
+    }
+
     @Test
     fun customJsonReceivesSelectedKernelLogLevelAndMtu() {
         val custom = NodeProfile(

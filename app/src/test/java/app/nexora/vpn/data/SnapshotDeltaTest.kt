@@ -86,6 +86,20 @@ class SnapshotDeltaTest {
         assertTrue(result.subscriptions.isEmpty())
         assertFalse(result.nodes.any { it.subscriptionId == "sub-1" })
     }
+
+    @Test
+    fun importedJsonDnsPreferenceSurvivesConcurrentSubscriptionRefresh() {
+        val base = AppSnapshot(settings = AppSettings(useImportedJsonDns = false))
+        val edited = base.copy(settings = base.settings.copy(useImportedJsonDns = true))
+        val latest = base.copy(settings = base.settings.copy(autoPingServers = true, logLevel = "debug"))
+
+        val result = SnapshotDelta.rebase(base, edited, latest)
+
+        assertTrue(result.settings.useImportedJsonDns)
+        assertTrue(result.settings.autoPingServers)
+        assertEquals("debug", result.settings.logLevel)
+    }
+
     @Test
     fun newTrafficAndRoutingSettingsSurviveConcurrentBackgroundChanges() {
         val base = AppSnapshot(settings = AppSettings())

@@ -491,8 +491,33 @@ object SingBoxConfigBuilder {
         }
 
         val bootstrapTag = uniqueTag("tornex-bootstrap-dot", usedTags)
-        val remoteTag = uniqueTag("tornex-remote-dns", usedTags)
         servers.put(bootstrapDnsServer(settings, bootstrapTag))
+
+        if (settings.useImportedJsonDns) {
+            // In this mode the imported JSON is authoritative: preserve its resolver list,
+            // DNS rules and strategy. We add only a bootstrap resolver required to resolve
+            // the selected proxy endpoint before the tunnel is established.
+            require(servers.length() > 1) {
+                "Включено «Использовать DNS из JSON», но импортированный JSON не содержит dns.servers"
+            }
+            val importedServerTags = buildSet {
+                for (index in 0 until servers.length()) {
+                    val tag = servers.optJSONObject(index)?.optString("tag")?.takeIf { it.isNotBlank() }
+                    if (tag != null && tag != bootstrapTag) add(tag)
+                }
+            }
+            val requestedFinal = dns.optString("final").trim()
+            val finalDnsTag = requestedFinal.ifBlank {
+                importedServerTags.firstOrNull().orEmpty()
+            }
+            require(finalDnsTag.isNotBlank() && finalDnsTag in importedServerTags) {
+                "dns.final должен ссылаться на существующий сервер из импортированного JSON"
+            }
+            dns.put("servers", servers).put("final", finalDnsTag)
+            return bootstrapTag
+        }
+
+        val remoteTag = uniqueTag("tornex-remote-dns", usedTags)
         servers.put(remoteDnsServer(settings, finalTag, remoteTag))
         var finalDnsTag = remoteTag
         if (settings.localDnsEnabled) {
