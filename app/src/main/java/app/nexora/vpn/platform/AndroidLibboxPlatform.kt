@@ -165,9 +165,9 @@ internal class AndroidLibboxPlatform(private val service: VpnService) {
             val excludedRoutes = routePrefixes(call(options, "getInet4RouteExcludeAddress", "inet4RouteExcludeAddress")) +
                 routePrefixes(call(options, "getInet6RouteExcludeAddress", "inet6RouteExcludeAddress"))
             if (Build.VERSION.SDK_INT >= 33) {
-                if (route4.isEmpty() && ipv4Addresses.isNotEmpty()) builder.addRoute(android.net.IpPrefix("0.0.0.0/0"))
+                if (route4.isEmpty() && ipv4Addresses.isNotEmpty()) builder.addRoute(android.net.IpPrefix(IpLiteralParser.parse("0.0.0.0"), 0))
                 else route4.forEach { (address, prefix) -> builder.addRoute(android.net.IpPrefix(address, prefix)) }
-                if (route6.isEmpty() && ipv6Addresses.isNotEmpty()) builder.addRoute(android.net.IpPrefix("::/0"))
+                if (route6.isEmpty() && ipv6Addresses.isNotEmpty()) builder.addRoute(android.net.IpPrefix(IpLiteralParser.parse("::"), 0))
                 else route6.forEach { (address, prefix) -> builder.addRoute(android.net.IpPrefix(address, prefix)) }
                 excludedRoutes.forEach { (address, prefix) -> builder.excludeRoute(android.net.IpPrefix(address, prefix)) }
             } else {

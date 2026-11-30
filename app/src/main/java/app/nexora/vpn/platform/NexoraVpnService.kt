@@ -545,9 +545,15 @@ class TornexVpnService : VpnService() {
             try {
                 // Android permits this type for VPN apps once the OS recognizes an active VPN.
                 ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED)
-            } catch (_: android.app.ForegroundServiceTypeNotAllowedException) {
-                // Before the TUN exists the app may not yet qualify as an active VPN; use the declared
-                // special-use fallback and let Android/Play policy review the VPN subtype declaration.
+            } catch (error: RuntimeException) {
+                // Android may throw ForegroundServiceTypeNotAllowedException for SYSTEM_EXEMPTED
+                // before the OS recognizes this service as an active VPN. Some SDK stubs do not
+                // expose that concrete exception, so match its platform class name without linking
+                // against an unavailable symbol. Do not mask unrelated startForeground failures.
+                if (error.javaClass.name != "android.app.ForegroundServiceTypeNotAllowedException") {
+                    throw error
+                }
+                // The fallback is declared in the manifest together with its special-use subtype.
                 ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
             }
         } else {

@@ -12,7 +12,7 @@ android {
         applicationId = "app.tornex.vpn"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
+        versionCode = 24
         versionName = "1.0.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

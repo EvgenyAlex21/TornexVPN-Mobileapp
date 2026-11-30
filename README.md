@@ -1,8 +1,15 @@
-# Tornex VPN — Android project (source project 0.22.1)
+# Tornex VPN — Android project (source project 0.22.2)
 
 Tornex is an original Android client project inspired by the common workflows of HAPP, v2rayTun and INCY: profile import, subscription management, server selection, routing settings and privacy-first local storage. It does not reuse their names, branding or proprietary assets.
 
 > **Important status notice (30 November 2026):** this archive is an Android Studio source project, not a verified production VPN or APK. It now includes source for subscription quota/expiry headers, native sing-box status and URL-test callbacks, conservative Xray JSON conversion and sing-box JSON import. However, the Gradle wrapper could not download Gradle in this environment because external DNS/network access failed; the pinned libbox AAR is resolved at build time and is not embedded in this ZIP. No Android compilation, unit-test run or device test is claimed. The project is **not yet verified to pass traffic or protect privacy**. “TUN СОЗДАН” confirms only that Android created a TUN descriptor, not that the remote server authenticated or packets flow end to end.
+
+## Iteration 0.22.2 — Kotlin compiler fixes
+
+- Fixed `IpPrefix` default-route creation for Android 13+ using validated numeric `InetAddress` values and explicit prefix lengths.
+- Fixed ZXing `QRCodeWriter` package import; the previous unresolved type caused the QR matrix Boolean condition error as a cascade.
+- Made the Android 14+ system-exempted-to-special-use fallback compile without referencing a hidden/unavailable SDK exception symbol; only the exact platform exception activates the fallback, while unrelated runtime failures are rethrown.
+- Updated source metadata to version `0.22.2` / versionCode `24`; Android minimum API remains 26 and compile/target APIs remain 36.
 
 ## Included now
 
@@ -204,7 +211,7 @@ The Routing screen now lets the user choose all-app, include-selected or exclude
 
 At this earlier checkpoint the project declared the Android `VpnService` entry point and a platform-independent connection state machine. The later 0.12.0+ iterations added a source-level libbox platform adapter and `CommandServer` lifecycle. This historical checkpoint is not a description of the current service implementation.
 
-The 0.22.1 source project still cannot be used to claim verified protection of device traffic until the libbox bridge is built against the resolved AAR and tested end-to-end on physical Android devices. Source paths exist for TUN creation, socket protection, DNS behavior and routing, but their operation remains unverified.
+The 0.22.2 source project still cannot be used to claim verified protection of device traffic until the libbox bridge is built against the resolved AAR and tested end-to-end on physical Android devices. Source paths exist for TUN creation, socket protection, DNS behavior and routing, but their operation remains unverified.
 
 See [`RELEASE_READINESS.md`](RELEASE_READINESS.md) for the weighted estimate, outstanding release gates and current blockers. The present weighted engineering estimate is documented in `RELEASE_READINESS.md`; it excludes compilation and testing from the readiness percentage and is not a guarantee or test metric.
 

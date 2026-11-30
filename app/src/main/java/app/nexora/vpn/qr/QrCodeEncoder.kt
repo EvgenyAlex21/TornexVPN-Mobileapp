@@ -3,7 +3,7 @@ package app.tornex.vpn.qr
 import android.graphics.Bitmap
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
-import com.google.zxing.QRCodeWriter
+import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import java.nio.charset.StandardCharsets
 import java.util.EnumMap
