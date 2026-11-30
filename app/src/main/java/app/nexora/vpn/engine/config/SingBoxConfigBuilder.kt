@@ -148,11 +148,6 @@ object SingBoxConfigBuilder {
             .put("auto_route", true)
             .put("dns_mode", "hijack")
             .apply {
-                if (settings.excludedRouteCidrs.isNotEmpty()) {
-                    put("route_exclude_address", JSONArray(settings.excludedRouteCidrs.distinct()))
-                }
-            }
-            .apply {
                 when (mode) {
                     RoutingPolicyCompiler.MODE_INCLUDE -> put("include_package", JSONArray(packages))
                     RoutingPolicyCompiler.MODE_EXCLUDE -> if (packages.isNotEmpty()) {
@@ -201,20 +196,6 @@ object SingBoxConfigBuilder {
             // Android package filters are supported on TUN only with auto_route.
             inbound.put("auto_route", true)
             inbound.put("dns_mode", "hijack")
-            if (settings.excludedRouteCidrs.isNotEmpty()) {
-                val existingExcluded = inbound.optJSONArray("route_exclude_address")
-                val mergedExcluded = linkedSetOf<String>().apply {
-                    if (existingExcluded != null) for (index in 0 until existingExcluded.length()) {
-                        val cidr = existingExcluded.optString(index)
-                        require(cidr.isNotBlank()) { "Пустой CIDR в route_exclude_address custom JSON" }
-                        val bytes = IpLiteralParser.parse(cidr.substringBefore('/')).address.size
-                        validateTunCidr(cidr, bytes)
-                        add(cidr)
-                    }
-                    addAll(settings.excludedRouteCidrs)
-                }
-                inbound.put("route_exclude_address", JSONArray(mergedExcluded))
-            }
             when (mode) {
                 RoutingPolicyCompiler.MODE_ALL -> {
                     inbound.remove("include_package")
