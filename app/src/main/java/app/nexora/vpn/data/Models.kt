@@ -1,0 +1,38 @@
+package app.Tornex.vpn.data
+
+import java.util.UUID
+
+data class NodeProfile(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val protocol: String,
+    val host: String,
+    val port: Int,
+    val rawConfig: String,
+    val favorite: Boolean = false,
+    val subscriptionId: String? = null,
+    val addedAt: Long = System.currentTimeMillis()
+)
+
+data class SubscriptionProfile(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val url: String,
+    val updatedAt: Long = System.currentTimeMillis(),
+    val nodeIds: List<String> = emptyList()
+)
+
+data class AppSettings(
+    val dnsMode: String = "Автоматически",
+    val routingMode: String = "Весь трафик",
+    val autoReconnect: Boolean = true,
+    val bypassLan: Boolean = true,
+    val killSwitchRequested: Boolean = false
+)
+
+data class AppSnapshot(
+    val nodes: List<NodeProfile> = emptyList(),
+    val subscriptions: List<SubscriptionProfile> = emptyList(),
+    val settings: AppSettings = AppSettings(),
+    val selectedNodeId: String? = null
+)
