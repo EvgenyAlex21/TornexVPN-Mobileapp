@@ -8,6 +8,7 @@ import android.net.VpnService
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -235,6 +236,7 @@ private fun TornexApp(store: EncryptedProfileStore, initialImportText: String?, 
         val serviceIntent = Intent(context, TornexVpnService::class.java)
             .setAction(TornexVpnService.ACTION_START)
             .putExtra(TornexVpnService.EXTRA_CONFIG_FILE, configFileName)
+            .putExtra(TornexVpnService.EXTRA_AUTO_RECONNECT, snapshot.settings.autoReconnect)
         ContextCompat.startForegroundService(context, serviceIntent)
         vpnStatus = TornexVpnService.STATE_STARTING
         vpnMessage = "Подготовка VPN-туннеля"
@@ -574,7 +576,22 @@ private fun TornexApp(store: EncryptedProfileStore, initialImportText: String?, 
                         Tab.ROUTING -> RoutingScreen(
                             settings = snapshot.settings,
                             apps = launchableApps,
-                            onSettingsChange = { next -> saveSnapshot(snapshot.copy(settings = next)) }
+                            onSettingsChange = { next ->
+                                saveSnapshot(snapshot.copy(settings = next))
+                                if (vpnStatus == TornexVpnService.STATE_TUN_READY || vpnStatus == TornexVpnService.STATE_STARTING) {
+                                    runCatching {
+                                        context.startService(
+                                            Intent(context, TornexVpnService::class.java)
+                                                .setAction(TornexVpnService.ACTION_SET_AUTO_RECONNECT)
+                                                .putExtra(TornexVpnService.EXTRA_AUTO_RECONNECT, next.autoReconnect)
+                                        )
+                                    }
+                                }
+                            },
+                            onOpenVpnSettings = {
+                                runCatching { context.startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) }
+                                    .onFailure { notifyUser("Не удалось открыть системные настройки VPN Android") }
+                            }
                         )
                         Tab.SETTINGS -> SettingsScreen(
                             snapshot = snapshot,
@@ -1118,7 +1135,8 @@ private fun ServerRow(
 private fun RoutingScreen(
     settings: app.tornex.vpn.data.AppSettings,
     apps: List<LaunchableApp>,
-    onSettingsChange: (app.tornex.vpn.data.AppSettings) -> Unit
+    onSettingsChange: (app.tornex.vpn.data.AppSettings) -> Unit,
+    onOpenVpnSettings: () -> Unit
 ) {
     var appSearch by remember { mutableStateOf("") }
     var directDomainText by remember(settings.directDomains) { mutableStateOf(settings.directDomains.joinToString("\n")) }
@@ -1172,7 +1190,7 @@ private fun RoutingScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("Автопереподключение", fontSize = 14.sp)
-                            Text("Сохранить предпочтение для будущего сетевого монитора", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Повторить запуск ядра после неожиданной остановки (до 5 попыток)", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Switch(checked = settings.autoReconnect, onCheckedChange = { onSettingsChange(settings.copy(autoReconnect = it)) })
                     }
@@ -1270,7 +1288,24 @@ private fun RoutingScreen(
             }
         }
         item {
-            FeatureInfoCard("Kill Switch", "Системная блокировка трафика при обрыве VPN ещё не реализована. Этот переключатель намеренно не предлагается до проверки Always-on VPN и реальных сценариев утечки.", "Не активирован")
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), shape = RoundedCornerShape(18.dp)) {
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                    Text("Kill Switch · системная защита Android", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Настоящая блокировка трафика при остановке VPN выполняется системой Android. Откройте настройки VPN, выберите Tornex VPN и вручную включите «Постоянная VPN» и «Блокировать соединения без VPN» (названия пунктов могут отличаться у производителя).",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 12.sp
+                    )
+                    Text(
+                        "Приложение не может включить Lockdown за пользователя и не получает надёжного подтверждения, что эта системная опция активна. До ручной настройки Kill Switch считайте выключенным.",
+                        color = MaterialTheme.colorScheme.error,
+                        fontSize = 11.sp
+                    )
+                    OutlinedButton(onClick = onOpenVpnSettings, modifier = Modifier.fillMaxWidth()) {
+                        Text("Открыть настройки VPN Android")
+                    }
+                }
+            }
         }
         item {
             Text("Правила приложений и доменов сохраняются в зашифрованном хранилище и включаются в экспортируемый sing-box JSON для преобразуемых share-ссылок и WireGuard-профилей. Фактическое применение возможно только после интеграции нативного движка; импортированные пользовательские JSON-конфигурации сохраняются без изменения маршрутов.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp)
@@ -1371,10 +1406,10 @@ private fun SettingsScreen(
             }
         }
         item {
-            FeatureInfoCard("Сетевое ядро", "В архив не встроен бинарный sing-box/libbox. До интеграции и тестирования ядра приложение не создаёт VPN-туннель.", "Не подключено")
+            FeatureInfoCard("Сетевое ядро", "Android PlatformInterface и CommandServer связаны в исходниках. Настоящий AAR libbox 1.14.4 в архив не вложен; JNI, создание TUN и передача трафика ещё не подтверждены.", "Ожидает AAR")
         }
         item {
-            FeatureInfoCard("Версия", "Tornex VPN 0.9.0 · Android 8.0+ · Kotlin / Jetpack Compose.", "Prototype")
+            FeatureInfoCard("Версия", "Tornex VPN 0.16.0 · Android 8.0+ · Kotlin / Jetpack Compose.", "Source build")
         }
     }
 }

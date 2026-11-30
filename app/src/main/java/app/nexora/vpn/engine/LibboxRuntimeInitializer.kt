@@ -47,7 +47,7 @@ object LibboxRuntimeInitializer {
             setOptional(options, "setLogMaxLines", 300)
             setOptional(options, "setDebug", false)
             setOptional(options, "setAppVersion", "14")
-            setOptional(options, "setAppMarketingVersion", "0.15.0")
+            setOptional(options, "setAppMarketingVersion", "0.16.0")
             setOptional(options, "setOomKillerEnabled", false)
             setOptional(options, "setPowerReportEnabled", false)
 

@@ -13,38 +13,82 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import app.tornex.vpn.R
 import app.tornex.vpn.connection.ConnectionStateMachine
+import app.tornex.vpn.connection.ReconnectPolicy
+import app.tornex.vpn.data.EncryptedProfileStore
 import app.tornex.vpn.engine.LibboxCommandRuntime
+import app.tornex.vpn.engine.config.SingBoxConfigBuilder
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** Android VPN foreground service. The UI status means only that libbox created the system TUN; remote connectivity is not implied. */
+/**
+ * Android VPN foreground service. TUN_READY confirms creation of a system TUN only;
+ * it does not claim successful server authentication or end-to-end traffic.
+ */
 class TornexVpnService : VpnService() {
     private val worker: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "Tornex-VPN-Engine").apply { isDaemon = true }
     }
+    private val reconnectScheduler: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { runnable ->
+        Thread(runnable, "Tornex-VPN-Reconnect").apply { isDaemon = true }
+    }
     private val startInProgress = AtomicBoolean(false)
     private val connectionLifecycle = ConnectionStateMachine()
+
     @Volatile private var activeAttemptId: Long? = null
     @Volatile private var runtime: LibboxCommandRuntime? = null
     @Volatile private var lastConfig: String? = null
+    /** Kept only in memory while this service is alive; it is regenerated from the encrypted vault after process death. */
+    @Volatile private var reconnectConfig: String? = null
+    @Volatile private var autoReconnectEnabled = true
+    @Volatile private var userRequestedStop = false
+    @Volatile private var retriesScheduled = 0
+    @Volatile private var reconnectFuture: ScheduledFuture<*>? = null
 
-    override fun onBind(intent: Intent?): IBinder? {
-        return if (intent?.action == SERVICE_INTERFACE) super.onBind(intent) else null
-    }
+    override fun onBind(intent: Intent?): IBinder? =
+        if (intent?.action == SERVICE_INTERFACE) super.onBind(intent) else null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
-                worker.execute { stopEngine("DISCONNECTED", "VPN отключён пользователем", stopService = true) }
+                userRequestedStop = true
+                cancelPendingReconnect(clearSavedConfig = true)
+                worker.execute { stopEngine(STATE_DISCONNECTED, "VPN отключён пользователем", stopService = true) }
+                return START_NOT_STICKY
+            }
+            ACTION_SET_AUTO_RECONNECT -> {
+                autoReconnectEnabled = intent.getBooleanExtra(EXTRA_AUTO_RECONNECT, true)
+                getSharedPreferences(PREFERENCES, MODE_PRIVATE).edit()
+                    .putBoolean(PREF_AUTO_RECONNECT, autoReconnectEnabled)
+                    .apply()
+                if (!autoReconnectEnabled) {
+                    cancelPendingReconnect(clearSavedConfig = runtime == null && !startInProgress.get())
+                    if (runtime == null && !startInProgress.get()) {
+                        sendState(STATE_FAILED, "Автоматическое восстановление отключено пользователем")
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf()
+                        return START_NOT_STICKY
+                    }
+                }
+                return if (runtime != null || startInProgress.get()) START_STICKY else START_NOT_STICKY
             }
             ACTION_START -> {
                 if (runtime != null) {
                     sendState(STATE_TUN_READY, "Системный TUN уже создан; серверное соединение и передача трафика не подтверждены")
-                    return START_NOT_STICKY
+                    return START_STICKY
                 }
-                if (!startInProgress.compareAndSet(false, true)) return START_NOT_STICKY
+                if (!startInProgress.compareAndSet(false, true)) return START_STICKY
+                userRequestedStop = false
+                retriesScheduled = 0
+                cancelPendingReconnect(clearSavedConfig = true)
+                autoReconnectEnabled = intent.getBooleanExtra(EXTRA_AUTO_RECONNECT, true)
+                getSharedPreferences(PREFERENCES, MODE_PRIVATE).edit()
+                    .putBoolean(PREF_AUTO_RECONNECT, autoReconnectEnabled)
+                    .apply()
+
                 val attemptId = connectionLifecycle.beginAttempt()
                 if (attemptId == null) {
                     startInProgress.set(false)
@@ -70,32 +114,58 @@ class TornexVpnService : VpnService() {
                     reportFailure(error)
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelfResult(startId)
+                    return START_NOT_STICKY
                 }
+                // The system can recreate a sticky service after process death. Recovery is
+                // allowed only when the encrypted vault still requests auto-reconnect.
+                return START_STICKY
             }
-            else -> stopSelfResult(startId)
+            null -> {
+                if (restoreAfterProcessRestart(startId)) return START_STICKY
+                stopSelfResult(startId)
+                return START_NOT_STICKY
+            }
+            else -> {
+                stopSelfResult(startId)
+                return START_NOT_STICKY
+            }
         }
-        return START_NOT_STICKY
     }
 
     private fun startEngine(configName: String, startId: Int, attemptId: Long) {
         try {
-            check(runtime == null) { "VPN-сервис уже запущен" }
             val config = VpnConfigFile.consume(this, configName)
+            reconnectConfig = config
+            startEngineWithConfig(config, startId, attemptId)
+        } catch (error: Exception) {
+            handleStartFailure(error, attemptId)
+        } catch (error: LinkageError) {
+            handleStartFailure(error, attemptId)
+        } finally {
+            startInProgress.set(false)
+        }
+    }
+
+    /** Starts libbox from an already validated, in-memory config (used for bounded retries). */
+    private fun startEngineWithConfig(config: String, startId: Int, attemptId: Long) {
+        try {
+            check(runtime == null) { "VPN-сервис уже запущен" }
             lastConfig = config
             val instance = LibboxCommandRuntime(
                 applicationContext,
                 this,
                 onNativeStop = {
-                    worker.execute { stopEngine(STATE_DISCONNECTED, "VPN остановлен ядром", stopService = true) }
+                    worker.execute { handleUnexpectedNativeStop(attemptId) }
                 },
                 onNativeReload = {
                     worker.execute {
+                        if (activeAttemptId != attemptId) return@execute
                         val saved = lastConfig
                         if (saved == null) {
-                            stopEngine(STATE_FAILED, "Ядро запросило перезапуск без сохранённой конфигурации", stopService = true)
+                            handleStartFailure(IllegalStateException("Нет сохранённой конфигурации для перезапуска"), attemptId)
                         } else {
                             runCatching { runtime?.reload(saved) }
-                                .onFailure { stopEngine(STATE_FAILED, "Не удалось безопасно перезагрузить VPN-конфигурацию", stopService = true) }
+                                .onFailure { handleStartFailure(it, attemptId) }
                         }
                     }
                 }
@@ -106,35 +176,176 @@ class TornexVpnService : VpnService() {
             // startOrReloadService can dispatch OpenTun during service startup; never fake success if it did not.
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(TUN_WAIT_SECONDS)
             while (System.nanoTime() < deadline) {
-                if (isTunEstablished()) {
+                if (activeAttemptId != attemptId) throw IllegalStateException("Попытка запуска VPN была отменена")
+                if (instance.hasTunInterface()) {
                     check(connectionLifecycle.onNativeTunReady(attemptId, tunEstablished = true)) {
                         "Устаревшая попытка запуска VPN была отменена"
                     }
+                    retriesScheduled = 0
                     sendState(STATE_TUN_READY, "Системный TUN создан; авторизация на сервере и передача трафика ещё не подтверждены")
                     updateNotification("Tornex: системный TUN создан")
-                    startInProgress.set(false)
                     return
                 }
                 Thread.sleep(100)
             }
             throw IllegalStateException("Ядро не создало системный TUN-интерфейс за отведённое время")
         } catch (error: Exception) {
-            Log.e(TAG, "VPN startup failed (${error.javaClass.simpleName})")
-            connectionLifecycle.onFailure(attemptId, safeUserError(error))
-            stopEngine(STATE_FAILED, safeUserError(error), stopService = true)
+            handleStartFailure(error, attemptId)
         } catch (error: LinkageError) {
-            Log.e(TAG, "Native libbox linkage failed (${error.javaClass.simpleName})")
-            connectionLifecycle.onFailure(attemptId, safeUserError(error))
-            stopEngine(STATE_FAILED, safeUserError(error), stopService = true)
+            handleStartFailure(error, attemptId)
         } finally {
             startInProgress.set(false)
         }
     }
 
-    private fun isTunEstablished(): Boolean = runtime?.hasTunInterface() == true
+    private fun handleStartFailure(error: Throwable, attemptId: Long) {
+        if (activeAttemptId != attemptId) return // Ignore stale callbacks from an older retry.
+        val message = safeUserError(error)
+        activeAttemptId = null
+        connectionLifecycle.onFailure(attemptId, message)
+        val current = runtime
+        runtime = null
+        runCatching { current?.close() }
+            .onFailure { Log.w(TAG, "Error closing failed libbox runtime (${it.javaClass.simpleName})") }
+        lastConfig = null
+        VpnConfigFile.delete(this, null)
+        sendState(STATE_FAILED, message)
+        scheduleReconnectOrStop(message)
+    }
+
+    private fun handleUnexpectedNativeStop(attemptId: Long) {
+        if (activeAttemptId != attemptId || userRequestedStop) return
+        Log.w(TAG, "Native VPN service stopped unexpectedly; scheduling recovery")
+        activeAttemptId = null
+        val stopAttemptId = connectionLifecycle.beginStop()
+        val current = runtime
+        runtime = null
+        runCatching { current?.close() }
+            .onFailure { Log.w(TAG, "Error closing stopped libbox runtime (${it.javaClass.simpleName})") }
+        if (stopAttemptId != null) connectionLifecycle.onNativeStopped(stopAttemptId)
+        lastConfig = null
+        sendState(STATE_FAILED, "VPN-ядро неожиданно остановилось")
+        scheduleReconnectOrStop("VPN-ядро неожиданно остановилось")
+    }
+
+    private fun scheduleReconnectOrStop(reason: String) {
+        val allowed = ReconnectPolicy.shouldRetry(
+            retriesScheduled = retriesScheduled,
+            enabled = autoReconnectEnabled,
+            userRequestedStop = userRequestedStop
+        ) && !reconnectConfig.isNullOrBlank()
+
+        if (!allowed) {
+            reconnectConfig = null
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return
+        }
+
+        val retryNumber = ++retriesScheduled
+        val delayMillis = ReconnectPolicy.delayMillis(retryNumber)
+        sendState(STATE_STARTING, "$reason. Повторная попытка $retryNumber/${ReconnectPolicy.MAX_RETRIES} через ${delayMillis / 1000} сек.")
+        reconnectFuture?.cancel(false)
+        reconnectFuture = reconnectScheduler.schedule({
+            worker.execute { runReconnectAttempt(retryNumber) }
+        }, delayMillis, TimeUnit.MILLISECONDS)
+    }
+
+    private fun runReconnectAttempt(retryNumber: Int) {
+        reconnectFuture = null
+        if (userRequestedStop || !autoReconnectEnabled || runtime != null) return
+        if (VpnService.prepare(this) != null) {
+            reconnectConfig = null
+            sendState(STATE_FAILED, "Разрешение VPN отозвано Android; автоматическое восстановление остановлено")
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return
+        }
+        val config = reconnectConfig ?: loadReconnectConfigFromVault()
+        if (config.isNullOrBlank()) {
+            sendState(STATE_FAILED, "Не удалось восстановить конфигурацию из защищённого хранилища")
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return
+        }
+        reconnectConfig = config
+        if (!startInProgress.compareAndSet(false, true)) {
+            scheduleReconnectOrStop("Повторное подключение отложено: предыдущая операция ещё выполняется")
+            return
+        }
+        val attemptId = connectionLifecycle.beginAttempt()
+        if (attemptId == null) {
+            startInProgress.set(false)
+            sendState(STATE_FAILED, "Не удалось начать повторное подключение")
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return
+        }
+        activeAttemptId = attemptId
+        if (!connectionLifecycle.onPermissionResult(attemptId, granted = true)) {
+            activeAttemptId = null
+            startInProgress.set(false)
+            sendState(STATE_FAILED, "Не удалось подтвердить разрешение VPN для повтора")
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return
+        }
+        sendState(STATE_STARTING, "Автоматическое восстановление VPN: попытка $retryNumber/${ReconnectPolicy.MAX_RETRIES}")
+        startEngineWithConfig(config, 0, attemptId)
+    }
+
+    private fun restoreAfterProcessRestart(startId: Int): Boolean {
+        val preferences = getSharedPreferences(PREFERENCES, MODE_PRIVATE)
+        val shouldResume = preferences.getBoolean(PREF_WAS_ACTIVE, false) &&
+            preferences.getBoolean(PREF_AUTO_RECONNECT, true)
+        if (!shouldResume || userRequestedStop) return false
+
+        return runCatching {
+            ensureNotificationChannel()
+            promoteToForeground("Восстановление VPN после перезапуска…")
+            check(prepare(this) == null) { "Разрешение VPN недоступно после перезапуска" }
+            val config = loadReconnectConfigFromVault()
+                ?: throw IllegalStateException("Нет выбранного сервера в защищённом хранилище")
+            val attemptId = connectionLifecycle.beginAttempt()
+                ?: throw IllegalStateException("Не удалось начать восстановление VPN")
+            activeAttemptId = attemptId
+            autoReconnectEnabled = true
+            userRequestedStop = false
+            reconnectConfig = config
+            retriesScheduled = 0
+            check(connectionLifecycle.onPermissionResult(attemptId, granted = true))
+            sendState(STATE_STARTING, "Восстановление VPN после перезапуска приложения")
+            startInProgress.set(true)
+            worker.execute { startEngineWithConfig(config, startId, attemptId) }
+        }.onFailure { error ->
+            Log.w(TAG, "VPN process recovery failed (${error.javaClass.simpleName})")
+            sendState(STATE_FAILED, "Не удалось автоматически восстановить VPN. Запустите подключение вручную.")
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelfResult(startId)
+        }.isSuccess
+    }
+
+    private fun loadReconnectConfigFromVault(): String? = runCatching {
+        val snapshot = EncryptedProfileStore(noBackupFilesDir).load()
+        if (!snapshot.settings.autoReconnect) return@runCatching null
+        val selected = snapshot.nodes.firstOrNull { it.id == snapshot.selectedNodeId }
+            ?: snapshot.nodes.firstOrNull()
+            ?: return@runCatching null
+        SingBoxConfigBuilder.build(selected, snapshot.settings)
+    }.getOrNull()
+
+    private fun cancelPendingReconnect(clearSavedConfig: Boolean) {
+        reconnectFuture?.cancel(false)
+        reconnectFuture = null
+        if (clearSavedConfig) {
+            reconnectConfig = null
+            retriesScheduled = 0
+        }
+    }
 
     private fun stopEngine(state: String, message: String, stopService: Boolean) {
         val attemptId = activeAttemptId
+        activeAttemptId = null // Prevent close() callbacks from being interpreted as an unexpected stop.
         val stopAttemptId = if (state == STATE_DISCONNECTED) connectionLifecycle.beginStop() else null
         if (state == STATE_FAILED && attemptId != null) connectionLifecycle.onFailure(attemptId, message)
 
@@ -142,9 +353,9 @@ class TornexVpnService : VpnService() {
         runtime = null
         runCatching { current?.close() }.onFailure { Log.w(TAG, "Error while closing libbox (${it.javaClass.simpleName})") }
         if (stopAttemptId != null) connectionLifecycle.onNativeStopped(stopAttemptId)
-        activeAttemptId = null
         lastConfig = null
         VpnConfigFile.delete(this, null)
+        if (state == STATE_DISCONNECTED) cancelPendingReconnect(clearSavedConfig = true)
         sendState(state, message)
         if (stopService) {
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -171,8 +382,18 @@ class TornexVpnService : VpnService() {
 
     private fun promoteToForeground(text: String) {
         val notification = buildNotification(text)
-        val type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED else 0
-        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
+        if (Build.VERSION.SDK_INT >= 34) {
+            try {
+                // Android permits this type for VPN apps once the OS recognizes an active VPN.
+                ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED)
+            } catch (_: android.app.ForegroundServiceTypeNotAllowedException) {
+                // Before the TUN exists the app may not yet qualify as an active VPN; use the declared
+                // special-use fallback and let Android/Play policy review the VPN subtype declaration.
+                ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            }
+        } else {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, 0)
+        }
     }
 
     private fun updateNotification(text: String) {
@@ -200,30 +421,36 @@ class TornexVpnService : VpnService() {
     }
 
     private fun sendState(state: String, message: String) {
-        getSharedPreferences(PREFERENCES, MODE_PRIVATE).edit()
+        val preferences = getSharedPreferences(PREFERENCES, MODE_PRIVATE)
+        preferences.edit()
             .putString(PREF_STATE, state)
             .putString(PREF_MESSAGE, message.take(240))
             .putInt(PREF_PID, Process.myPid())
+            .putBoolean(PREF_WAS_ACTIVE, state == STATE_STARTING || state == STATE_TUN_READY)
             .apply()
         sendBroadcast(Intent(ACTION_STATUS).setPackage(packageName).putExtra(EXTRA_STATE, state).putExtra(EXTRA_MESSAGE, message))
     }
 
     override fun onRevoke() {
+        userRequestedStop = true
+        cancelPendingReconnect(clearSavedConfig = true)
         worker.execute { stopEngine(STATE_DISCONNECTED, "Разрешение VPN отозвано Android", stopService = true) }
         super.onRevoke()
     }
 
     override fun onDestroy() {
+        userRequestedStop = true
+        cancelPendingReconnect(clearSavedConfig = true)
         val activeRuntime = runtime
         runtime = null
+        activeAttemptId = null
         if (activeRuntime != null) {
             val stopAttemptId = connectionLifecycle.beginStop()
             runCatching { activeRuntime.close() }
             if (stopAttemptId != null) connectionLifecycle.onNativeStopped(stopAttemptId)
-            activeAttemptId = null
-            // Do not leave a persisted active state after an orderly service teardown.
             sendState(STATE_DISCONNECTED, "VPN-служба остановлена Android")
         }
+        reconnectScheduler.shutdownNow()
         worker.shutdownNow()
         super.onDestroy()
     }
@@ -232,7 +459,9 @@ class TornexVpnService : VpnService() {
         const val ACTION_START = "app.tornex.vpn.action.START"
         const val ACTION_STOP = "app.tornex.vpn.action.STOP"
         const val ACTION_STATUS = "app.tornex.vpn.action.STATUS"
+        const val ACTION_SET_AUTO_RECONNECT = "app.tornex.vpn.action.SET_AUTO_RECONNECT"
         const val EXTRA_CONFIG_FILE = "config_file"
+        const val EXTRA_AUTO_RECONNECT = "auto_reconnect"
         const val EXTRA_STATE = "state"
         const val EXTRA_MESSAGE = "message"
         const val STATE_DISCONNECTED = "DISCONNECTED"
@@ -245,6 +474,8 @@ class TornexVpnService : VpnService() {
         const val PREF_STATE = "state"
         const val PREF_MESSAGE = "message"
         const val PREF_PID = "service_pid"
+        const val PREF_WAS_ACTIVE = "was_active"
+        const val PREF_AUTO_RECONNECT = "auto_reconnect"
         private const val CHANNEL_ID = "Tornex_vpn_status"
         private const val NOTIFICATION_ID = 7301
         private const val TUN_WAIT_SECONDS = 12L
