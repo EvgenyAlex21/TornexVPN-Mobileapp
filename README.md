@@ -1,4 +1,4 @@
-# Tornex VPN — Android project (prototype 0.8.0)
+# Tornex VPN — Android project (prototype 0.9.0)
 
 Tornex is an original Android client project inspired by the common workflows of HAPP, v2rayTun and INCY: profile import, subscription management, server selection, routing settings and privacy-first local storage. It does not reuse their names, branding or proprietary assets.
 
@@ -16,6 +16,7 @@ Tornex is an original Android client project inspired by the common workflows of
 - On-demand endpoint preflight: DNS resolution plus a short TCP connect check for TCP-based protocols. Hysteria2, TUIC and WireGuard only receive a DNS result because a normal TCP socket cannot validate their UDP endpoint. The probe does not authenticate, send VPN credentials or claim that a tunnel works.
 - Manual HTTPS subscription refresh from Settings; matching nodes retain their IDs/favourites, the selected node is preserved when it still exists, and a subscription can be removed together with its imported nodes.
 - Local vault encrypted with AES-256-GCM. The key is generated and retained by Android Keystore; ciphertext is stored in `noBackupFilesDir` and Android backup is disabled.
+- Portable encrypted backup and restore for nodes, subscriptions and settings. The `.nxb` container uses PBKDF2-HMAC-SHA256 (310,000 iterations) to derive an AES-256-GCM key, random 16-byte salt, random 12-byte IV and an authenticated header. The passphrase is never stored; restore validates authentication and the complete snapshot before replacing the local vault.
 - File import through Android's Storage Access Framework.
 - Deep-link intent filters for supported share-link schemes, plus Android Share / Process Text import for text sent from other apps (browsers, messengers and clipboard helpers).
 - Routing preferences for all apps / selected apps only / selected apps excluded, with launcher-app selection and package-name validation.
@@ -99,6 +100,14 @@ The upstream Android libbox artifact currently documents the JitPack coordinate 
 
 The project source in this archive is an independent prototype. No third-party VPN core binary is bundled. A future sing-box/libbox integration must comply with the applicable upstream license (sing-box/libbox is distributed under GPL-3.0) and include the corresponding notices and source obligations before distribution. Confirm the exact license and version of every native dependency at integration time.
 
+## Iteration 0.9.0 — encrypted portable backup
+
+- Added password-protected backup export and restore for the full profile snapshot (nodes, subscription URLs, favourites, selected node and settings).
+- Backup format `.nxb`: PBKDF2-HMAC-SHA256 with 310,000 iterations; AES-256-GCM with authenticated metadata; fresh 16-byte salt and 12-byte IV per backup.
+- Requires a passphrase of at least 12 characters, confirms the passphrase at creation, caps backup size at 4 MiB plaintext and rejects unsupported KDF parameters.
+- Restores only after successful GCM authentication and snapshot parsing; a wrong password, corrupted file or malformed snapshot does not replace the existing vault.
+- Added bounded SAF import/export and seven standalone cryptographic smoke checks. The Gradle/JUnit task has not run in this environment.
+
 ## Iteration 0.8.0 — routing policy groundwork
 
 The Routing screen now lets the user choose all-app, include-selected or exclude-selected routing, select launchable apps, configure Direct / Reject domain suffixes and choose a Cloudflare, Google or Quad9 DoH preset. Settings are persisted in the encrypted vault (schema v2; schema v1 remains readable). The routing compiler emits sing-box 1.14 rule actions and Android package-name rules for generated share-link and WireGuard configurations. User-supplied JSON is preserved as-is. None of these policies affects live traffic until the native libbox engine and Android platform bridge are implemented and tested.
@@ -107,6 +116,6 @@ The Routing screen now lets the user choose all-app, include-selected or exclude
 
 The project now declares a protected Android `VpnService` entry point and includes a platform-independent connection state machine. Permission, startup, connected, stopping, disconnected and failure states are explicit; stale callbacks from previous attempts are ignored. The app cannot move to `CONNECTED` unless the native engine confirms startup. The Android service is deliberately fail-closed while libbox is not present: it refuses start requests and does not create an empty TUN interface. This is groundwork only, not a working VPN tunnel.
 
-The 0.8.0 prototype still cannot be used to protect device traffic. The libbox `PlatformInterface` bridge, Android TUN descriptor setup, socket protection, network monitoring, actual routing and physical-device validation are mandatory remaining work.
+The 0.9.0 prototype still cannot be used to protect device traffic. The libbox `PlatformInterface` bridge, Android TUN descriptor setup, socket protection, network monitoring, actual routing and physical-device validation are mandatory remaining work.
 
-See [`RELEASE_READINESS.md`](RELEASE_READINESS.md) for the weighted estimate, outstanding release gates and current blockers. The present weighted engineering estimate is 45% complete for a first public release; it is not a guarantee or a test metric.
+See [`RELEASE_READINESS.md`](RELEASE_READINESS.md) for the weighted estimate, outstanding release gates and current blockers. The present weighted engineering estimate is 48% complete for a first public release; it is not a guarantee or a test metric.

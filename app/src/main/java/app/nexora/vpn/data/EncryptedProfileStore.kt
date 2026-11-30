@@ -39,6 +39,23 @@ class EncryptedProfileStore(private val directory: File) {
         return decodeSnapshot(String(clear, StandardCharsets.UTF_8))
     }
 
+    /** Returns the current logical vault content for wrapping in EncryptedBackup. */
+    @Synchronized
+    fun exportSnapshotForBackup(): ByteArray = encodeSnapshot(load()).toByteArray(StandardCharsets.UTF_8)
+
+    /** Validates the complete backup payload before atomically replacing the current vault. */
+    @Synchronized
+    fun restoreSnapshotFromBackup(plaintext: ByteArray): AppSnapshot {
+        require(plaintext.isNotEmpty() && plaintext.size <= EncryptedBackup.MAX_PLAINTEXT_BYTES) {
+            "Размер резервной копии недопустим"
+        }
+        val restored = decodeSnapshot(String(plaintext, StandardCharsets.UTF_8))
+        require(restored.nodes.size <= 2_000) { "В резервной копии слишком много серверов" }
+        require(restored.subscriptions.size <= 200) { "В резервной копии слишком много подписок" }
+        save(restored)
+        return restored
+    }
+
     @Synchronized
     fun save(snapshot: AppSnapshot) {
         directory.mkdirs()

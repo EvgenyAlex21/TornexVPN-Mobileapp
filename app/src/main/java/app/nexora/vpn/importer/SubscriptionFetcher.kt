@@ -25,7 +25,7 @@ object SubscriptionFetcher {
                 connection.readTimeout = 15_000
                 connection.instanceFollowRedirects = false
                 connection.setRequestProperty("Accept", "text/plain, application/json, */*")
-                connection.setRequestProperty("User-Agent", "TornexVPN/0.8.0 Android")
+                connection.setRequestProperty("User-Agent", "TornexVPN/0.9.0 Android")
                 connection.connect()
                 val status = connection.responseCode
                 if (status in 300..399) {

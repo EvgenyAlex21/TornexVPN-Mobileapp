@@ -78,11 +78,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.tornex.vpn.data.AppSnapshot
 import app.tornex.vpn.data.EncryptedProfileStore
+import app.tornex.vpn.data.EncryptedBackup
 import app.tornex.vpn.data.NodeProfile
 import app.tornex.vpn.data.SubscriptionProfile
 import app.tornex.vpn.importer.ProfileParser
@@ -155,6 +159,8 @@ private fun loadLaunchableApps(context: Context): List<LaunchableApp> {
         .sortedBy { it.label.lowercase() }
 }
 
+private enum class BackupDialogMode { EXPORT, IMPORT }
+
 private enum class Tab(val title: String) {
     HOME("Главная"), SERVERS("Серверы"), ROUTING("Маршруты"), SETTINGS("Настройки")
 }
@@ -187,6 +193,11 @@ private fun TornexApp(store: EncryptedProfileStore, initialImportText: String?, 
     var isImporting by remember { mutableStateOf(false) }
     var searchText by remember { mutableStateOf("") }
     var pendingExportContent by remember { mutableStateOf<String?>(null) }
+    var pendingBackupBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var importedBackupBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var backupDialogMode by remember { mutableStateOf<BackupDialogMode?>(null) }
+    var backupPassphrase by remember { mutableStateOf("") }
+    var backupPassphraseConfirm by remember { mutableStateOf("") }
     var refreshingSubscriptionId by remember { mutableStateOf<String?>(null) }
     var probingNodeId by remember { mutableStateOf<String?>(null) }
     var probeResults by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
@@ -335,6 +346,45 @@ private fun TornexApp(store: EncryptedProfileStore, initialImportText: String?, 
         }
     }
 
+    val backupExporter = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/vnd.tornex.backup")
+    ) { uri ->
+        val bytes = pendingBackupBytes
+        pendingBackupBytes = null
+        if (uri != null && bytes != null) {
+            scope.launch {
+                runCatching {
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) }
+                            ?: throw IllegalStateException("Не удалось создать файл резервной копии")
+                    }
+                }.onSuccess { notifyUser("Зашифрованная резервная копия сохранена") }
+                    .onFailure { notifyUser("Не удалось сохранить резервную копию: ${it.message}") }
+                    .also { bytes.fill(0) }
+            }
+        } else {
+            bytes?.fill(0)
+        }
+    }
+
+    val backupImporter = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                runCatching {
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.use { it.readBytesBounded(EncryptedBackup.MAX_BACKUP_BYTES) }
+                            ?: throw IllegalArgumentException("Не удалось открыть резервную копию")
+                    }
+                }.onSuccess {
+                    importedBackupBytes?.fill(0)
+                    importedBackupBytes = it
+                    backupPassphrase = ""
+                    backupDialogMode = BackupDialogMode.IMPORT
+                }.onFailure { notifyUser("Файл резервной копии не прочитан: ${it.message}") }
+            }
+        }
+    }
+
     MaterialTheme(colorScheme = TornexColors) {
         Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Scaffold(
@@ -414,6 +464,18 @@ private fun TornexApp(store: EncryptedProfileStore, initialImportText: String?, 
                         Tab.SETTINGS -> SettingsScreen(
                             snapshot = snapshot,
                             refreshingSubscriptionId = refreshingSubscriptionId,
+                            onCreateBackup = {
+                                if (!vaultAvailable) notifyUser("Защищённое хранилище недоступно; создание копии заблокировано")
+                                else {
+                                    backupPassphrase = ""
+                                    backupPassphraseConfirm = ""
+                                    backupDialogMode = BackupDialogMode.EXPORT
+                                }
+                            },
+                            onRestoreBackup = {
+                                if (!vaultAvailable) notifyUser("Защищённое хранилище недоступно; восстановление заблокировано")
+                                else backupImporter.launch(arrayOf("application/vnd.tornex.backup", "application/octet-stream", "application/*"))
+                            },
                             onDeleteSubscription = { subscriptionPendingDelete = it },
                             onRefreshSubscription = { subscription ->
                                 if (refreshingSubscriptionId == null) {
@@ -436,6 +498,121 @@ private fun TornexApp(store: EncryptedProfileStore, initialImportText: String?, 
                 }
             }
         }
+    }
+
+    backupDialogMode?.let { mode ->
+        AlertDialog(
+            onDismissRequest = {
+                backupDialogMode = null
+                backupPassphrase = ""
+                backupPassphraseConfirm = ""
+                if (mode == BackupDialogMode.IMPORT) {
+                    importedBackupBytes?.fill(0)
+                    importedBackupBytes = null
+                }
+            },
+            title = { Text(if (mode == BackupDialogMode.EXPORT) "Создать резервную копию" else "Восстановить резервную копию") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        if (mode == BackupDialogMode.EXPORT)
+                            "Все серверы, подписки и настройки будут зашифрованы отдельным паролем. Пароль не сохраняется в приложении. Используйте не менее 12 символов и сохраните его отдельно."
+                        else
+                            "Введите пароль, заданный при создании копии. Текущие серверы, подписки и настройки будут заменены данными из резервной копии. При неверном пароле текущие данные останутся без изменений.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = backupPassphrase,
+                        onValueChange = { backupPassphrase = it.take(128) },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("Пароль резервной копии") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
+                    )
+                    if (mode == BackupDialogMode.EXPORT) {
+                        OutlinedTextField(
+                            value = backupPassphraseConfirm,
+                            onValueChange = { backupPassphraseConfirm = it.take(128) },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            label = { Text("Повторите пароль") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
+                        )
+                        if (backupPassphraseConfirm.isNotEmpty() && backupPassphraseConfirm != backupPassphrase) {
+                            Text("Пароли не совпадают", fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                    if (backupPassphrase.length < EncryptedBackup.MIN_PASSPHRASE_LENGTH) {
+                        Text("Минимум ${EncryptedBackup.MIN_PASSPHRASE_LENGTH} символов", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = backupPassphrase.length >= EncryptedBackup.MIN_PASSPHRASE_LENGTH &&
+                        (mode == BackupDialogMode.IMPORT || backupPassphrase == backupPassphraseConfirm),
+                    onClick = {
+                        val password = backupPassphrase.toCharArray()
+                        backupPassphrase = ""
+                        backupPassphraseConfirm = ""
+                        scope.launch {
+                            val result = runCatching {
+                                if (mode == BackupDialogMode.EXPORT) {
+                                    val plain = snapshotWriteMutex.withLock {
+                                        withContext(Dispatchers.IO) { store.exportSnapshotForBackup() }
+                                    }
+                                    try {
+                                        withContext(Dispatchers.IO) { EncryptedBackup.encrypt(plain, password) }
+                                    } finally {
+                                        plain.fill(0)
+                                    }
+                                } else {
+                                    val blob = importedBackupBytes ?: throw IllegalStateException("Файл резервной копии не выбран")
+                                    val plain = withContext(Dispatchers.IO) { EncryptedBackup.decrypt(blob, password) }
+                                    val restored = try {
+                                        snapshotWriteMutex.withLock {
+                                            withContext(Dispatchers.IO) { store.restoreSnapshotFromBackup(plain) }
+                                        }
+                                    } finally {
+                                        plain.fill(0)
+                                    }
+                                    blob.fill(0)
+                                    importedBackupBytes = null
+                                    restored
+                                }
+                            }
+                            password.fill('\u0000')
+                            result.onSuccess { value ->
+                                backupDialogMode = null
+                                if (mode == BackupDialogMode.EXPORT) {
+                                    pendingBackupBytes = value as ByteArray
+                                    backupExporter.launch("tornex-backup.nxb")
+                                } else {
+                                    snapshot = value as AppSnapshot
+                                    notifyUser("Резервная копия восстановлена. Серверов: ${snapshot.nodes.size}")
+                                }
+                            }.onFailure { error ->
+                                backupDialogMode = mode
+                                notifyUser(if (mode == BackupDialogMode.IMPORT) "Восстановление не выполнено: ${error.message}. Проверьте пароль и повторите попытку." else "Создание копии не выполнено: ${error.message}. Повторите попытку.")
+                            }
+                        }
+                    }
+                ) { Text(if (mode == BackupDialogMode.EXPORT) "Зашифровать и сохранить" else "Проверить пароль и восстановить") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    backupDialogMode = null
+                    backupPassphrase = ""
+                    backupPassphraseConfirm = ""
+                    if (mode == BackupDialogMode.IMPORT) {
+                        importedBackupBytes?.fill(0)
+                        importedBackupBytes = null
+                    }
+                }) { Text("Отмена") }
+            }
+        )
     }
 
     if (showImportDialog) {
@@ -987,6 +1164,8 @@ private fun FeatureInfoCard(title: String, description: String, status: String) 
 private fun SettingsScreen(
     snapshot: AppSnapshot,
     refreshingSubscriptionId: String?,
+    onCreateBackup: () -> Unit,
+    onRestoreBackup: () -> Unit,
     onDeleteSubscription: (SubscriptionProfile) -> Unit,
     onRefreshSubscription: (SubscriptionProfile) -> Unit
 ) {
@@ -1004,6 +1183,24 @@ private fun SettingsScreen(
         }
         item {
             FeatureInfoCard("Передача данных", "Приложение не отправляет конфигурации на собственный сервер. Подписки запрашиваются напрямую у указанного HTTPS-адреса.", "Локально")
+        }
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), shape = RoundedCornerShape(18.dp)) {
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Резервная копия", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Перенос серверов и настроек между устройствами. Архив защищается отдельным паролем AES-256-GCM; без пароля восстановить его нельзя. Экспортируйте копию только в доверенное место.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 12.sp
+                    )
+                    Button(onClick = onCreateBackup, modifier = Modifier.fillMaxWidth()) {
+                        Text("Создать зашифрованную копию")
+                    }
+                    OutlinedButton(onClick = onRestoreBackup, modifier = Modifier.fillMaxWidth()) {
+                        Text("Восстановить из файла")
+                    }
+                }
+            }
         }
         item {
             FeatureInfoCard(
@@ -1046,9 +1243,23 @@ private fun SettingsScreen(
             FeatureInfoCard("Сетевое ядро", "В архив не встроен бинарный sing-box/libbox. До интеграции и тестирования ядра приложение не создаёт VPN-туннель.", "Не подключено")
         }
         item {
-            FeatureInfoCard("Версия", "Tornex VPN 0.8.0 · Android 8.0+ · Kotlin / Jetpack Compose.", "Prototype")
+            FeatureInfoCard("Версия", "Tornex VPN 0.9.0 · Android 8.0+ · Kotlin / Jetpack Compose.", "Prototype")
         }
     }
+}
+
+private fun InputStream.readBytesBounded(limitBytes: Int): ByteArray {
+    val output = java.io.ByteArrayOutputStream()
+    val buffer = ByteArray(8192)
+    var total = 0
+    while (true) {
+        val count = read(buffer)
+        if (count < 0) break
+        total += count
+        require(total <= limitBytes) { "Файл превышает допустимый размер" }
+        output.write(buffer, 0, count)
+    }
+    return output.toByteArray()
 }
 
 private fun InputStream.readTextBounded(limitBytes: Int): String {
