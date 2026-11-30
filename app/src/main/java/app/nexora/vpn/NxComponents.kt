@@ -275,7 +275,7 @@ internal fun NxSearchField(
 
 /** Big round connect button: idle glow, pulsing rings when live, rotating arc while connecting. */
 @Composable
-internal fun PowerButton(connected: Boolean, starting: Boolean, failed: Boolean, onClick: () -> Unit) {
+internal fun PowerButton(connected: Boolean, starting: Boolean, failed: Boolean, compact: Boolean = false, onClick: () -> Unit) {
     val transition = rememberInfiniteTransition(label = "power")
     val pulse by transition.animateFloat(
         initialValue = 0f,
@@ -296,7 +296,7 @@ internal fun PowerButton(connected: Boolean, starting: Boolean, failed: Boolean,
         else -> Nx.Violet
     }
     val accent by animateColorAsState(target, tween(450), label = "power-accent")
-    Box(Modifier.size(244.dp), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(if (compact) 184.dp else 244.dp), contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxSize()) {
             val c = center
             val r = size.minDimension / 2f
@@ -334,13 +334,13 @@ internal fun PowerButton(connected: Boolean, starting: Boolean, failed: Boolean,
         }
         Box(
             Modifier
-                .size(138.dp)
+                .size(if (compact) 104.dp else 138.dp)
                 .clip(CircleShape)
                 .background(Brush.linearGradient(listOf(accent, accent.copy(alpha = 0.72f))))
                 .clickable(onClick = onClick),
             contentAlignment = Alignment.Center
         ) {
-            Icon(Icons.Default.PowerSettingsNew, contentDescription = "Подключить или отключить VPN", tint = Color(0xFF06070C), modifier = Modifier.size(58.dp))
+            Icon(Icons.Default.PowerSettingsNew, contentDescription = "Подключить или отключить VPN", tint = Color(0xFF06070C), modifier = Modifier.size(if (compact) 44.dp else 58.dp))
         }
     }
 }

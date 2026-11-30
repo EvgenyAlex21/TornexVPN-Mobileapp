@@ -72,7 +72,7 @@ internal object TornexEventLog {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val raw = prefs.getString(KEY, "").orEmpty().lineSequence().filter { it.isNotBlank() }.toMutableList()
         val cutoff = if (retentionHours <= 0) Long.MIN_VALUE else now - retentionHours.coerceIn(1, 24 * 30) * 3_600_000L
-        val retained = raw.filter { entry -> parseTimestamp(entry)?.let { it >= cutoff } ?: true }
+        val retained = raw.filter { entry -> parseTimestamp(entry)?.let { it >= cutoff } ?: true }.toMutableList()
         retained += "$now|$stamp  $safe"
         val next = retained.takeLast(MAX_ENTRIES).joinToString("\n")
         prefs.edit().putString(KEY, next).apply()

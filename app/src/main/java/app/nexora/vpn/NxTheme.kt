@@ -16,6 +16,7 @@ import androidx.compose.ui.platform.LocalContext
 import android.os.Build
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 
 /** Tornex design tokens: near-black canvas, violet→cyan brand gradient, soft bordered surfaces. */
@@ -114,8 +115,12 @@ internal fun TornexTheme(
         outlineVariant = Nx.Line, error = Nx.Red
     )
     val density = LocalDensity.current
+    val scaledDensity = Density(
+        density = density.density,
+        fontScale = (density.fontScale * fontScale).coerceIn(0.75f, 1.6f)
+    )
     CompositionLocalProvider(
-        LocalDensity provides density.copy(fontScale = (density.fontScale * fontScale).coerceIn(0.75f, 1.6f)),
+        LocalDensity provides scaledDensity,
         LocalNxHapticsEnabled provides hapticsEnabled
     ) {
         MaterialTheme(colorScheme = scheme, shapes = TornexShapes, content = content)
