@@ -1,4 +1,4 @@
-# Tornex VPN — Android project (prototype 0.5.0)
+# Tornex VPN — Android project (prototype 0.6.0)
 
 Tornex is an original Android client project inspired by the common workflows of HAPP, v2rayTun and INCY: profile import, subscription management, server selection, routing settings and privacy-first local storage. It does not reuse their names, branding or proprietary assets.
 
@@ -13,6 +13,7 @@ Tornex is an original Android client project inspired by the common workflows of
 - Export of the selected profile as a sing-box JSON file through Android's Storage Access Framework. Exported JSON contains credentials in plaintext; the export action is user-initiated and the file must be stored securely.
 - HTTPS subscription fetch with TLS validation, redirect limits, connection/read timeouts and a 1.5 MB response cap. HTTP subscription URLs and redirects to HTTP are rejected.
 - Server list, search, favourites and selected profile; individual nodes can be removed with confirmation.
+- On-demand endpoint preflight: DNS resolution plus a short TCP connect check for TCP-based protocols. Hysteria2, TUIC and WireGuard only receive a DNS result because a normal TCP socket cannot validate their UDP endpoint. The probe does not authenticate, send VPN credentials or claim that a tunnel works.
 - Manual HTTPS subscription refresh from Settings; matching nodes retain their IDs/favourites, the selected node is preserved when it still exists, and a subscription can be removed together with its imported nodes.
 - Local vault encrypted with AES-256-GCM. The key is generated and retained by Android Keystore; ciphertext is stored in `noBackupFilesDir` and Android backup is disabled.
 - File import through Android's Storage Access Framework.
@@ -21,7 +22,7 @@ Tornex is an original Android client project inspired by the common workflows of
 
 ## Not implemented yet
 
-- Real VPN tunnel / packet forwarding. `VpnService` and sing-box/libbox integration must be added and tested on physical Android devices. The generated JSON is a config artifact only; this project still does not activate a tunnel.
+- Real VPN tunnel / packet forwarding. The Android `VpnService` + sing-box/libbox platform bridge must still be implemented and tested on physical Android devices. The generated JSON is a config artifact only; this project still does not activate a tunnel.
 - AmneziaWG, MTProto and other protocols not listed in the supported import parser. WireGuard config conversion is available, but a working tunnel is not.
 - QR camera scanner and QR code generation.
 - Actual per-app routing, domain/IP rules, DNS routing, Kill Switch, IPv6 leak control, auto-reconnect, Always-on integration, speed tests and real traffic counters. The current Routing screen describes these planned engine-backed functions; it does not pretend they are active.
@@ -74,11 +75,12 @@ The app stores imported raw configurations and subscription URLs in the encrypte
 - `importer/WireGuardConfigParser.kt` — validated WireGuard INI parser, including peer sections.
 - `importer/SubscriptionFetcher.kt` — HTTPS-only subscription loader.
 - `subscription/SubscriptionManager.kt` — testable refresh, node matching, and safe removal transformations.
+- `diagnostics/EndpointProbe.kt` — DNS/TCP reachability probe with UDP-aware result semantics; it is not a VPN latency measurement.
 - `engine/VpnEngine.kt` — explicit engine boundary and fail-closed placeholder.
 - `engine/config/SingBoxConfigBuilder.kt` — share-link and WireGuard INI to sing-box 1.14+ JSON conversion; no network calls or engine lifecycle.
 - `MainActivity.kt` — Compose UI, import flow, subscription refresh/removal and view state.
 
-The next implementation step is the pinned sing-box/libbox native dependency and its tested Android `VpnService` platform bridge. The current config builder is not a substitute for that runtime bridge. The UI should only receive verified engine states (starting/connected/reconnecting/failed/disconnected) from that layer.
+The upstream Android libbox artifact currently documents the JitPack coordinate `com.github.singbox-android:libbox:1.14.0`. It is not yet included in this archive: the matching native `PlatformInterface` bridge (TUN, network monitoring, socket protection, notifications and shutdown) must be implemented against the exact generated API before enabling the dependency. See `ENGINE_INTEGRATION.md`. The current config builder is not a substitute for that runtime bridge. The UI should only receive verified engine states (starting/connected/reconnecting/failed/disconnected) from that layer.
 
 ## Security boundaries
 

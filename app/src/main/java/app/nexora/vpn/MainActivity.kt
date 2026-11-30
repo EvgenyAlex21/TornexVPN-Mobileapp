@@ -80,6 +80,8 @@ import app.tornex.vpn.data.EncryptedProfileStore
 import app.tornex.vpn.data.NodeProfile
 import app.tornex.vpn.data.SubscriptionProfile
 import app.tornex.vpn.importer.ProfileParser
+import app.tornex.vpn.diagnostics.EndpointProbe
+import app.tornex.vpn.diagnostics.toUiText
 import app.tornex.vpn.engine.config.SingBoxConfigBuilder
 import app.tornex.vpn.importer.SubscriptionFetcher
 import app.tornex.vpn.subscription.SubscriptionManager
@@ -156,11 +158,25 @@ private fun NexoraApp(store: EncryptedProfileStore, initialImportText: String?, 
     var searchText by remember { mutableStateOf("") }
     var pendingExportContent by remember { mutableStateOf<String?>(null) }
     var refreshingSubscriptionId by remember { mutableStateOf<String?>(null) }
+    var probingNodeId by remember { mutableStateOf<String?>(null) }
+    var probeResults by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var nodePendingDelete by remember { mutableStateOf<NodeProfile?>(null) }
     var subscriptionPendingDelete by remember { mutableStateOf<SubscriptionProfile?>(null) }
 
     fun notifyUser(text: String) {
         Toast.makeText(context, text, Toast.LENGTH_LONG).show()
+    }
+
+    fun startEndpointProbe(node: NodeProfile) {
+        if (probingNodeId != null) return
+        probingNodeId = node.id
+        scope.launch {
+            val summary = runCatching {
+                withContext(Dispatchers.IO) { EndpointProbe.probe(node).toUiText() }
+            }.getOrElse { "Проверка не выполнена" }
+            probeResults = probeResults + (node.id to summary)
+            if (probingNodeId == node.id) probingNodeId = null
+        }
     }
 
     suspend fun commitSnapshot(next: AppSnapshot) {
@@ -345,6 +361,9 @@ private fun NexoraApp(store: EncryptedProfileStore, initialImportText: String?, 
                                 saveSnapshot(snapshot.copy(nodes = snapshot.nodes.map { if (it.id == node.id) it.copy(favorite = !it.favorite) else it }))
                             },
                             onDelete = { nodePendingDelete = it },
+                            probingNodeId = probingNodeId,
+                            probeResults = probeResults,
+                            onProbe = { startEndpointProbe(it) },
                             onImport = { showImportDialog = true }
                         )
                         Tab.ROUTING -> RoutingScreen()
@@ -639,6 +658,9 @@ private fun ServersScreen(
     onSelect: (NodeProfile) -> Unit,
     onFavorite: (NodeProfile) -> Unit,
     onDelete: (NodeProfile) -> Unit,
+    probingNodeId: String?,
+    probeResults: Map<String, String>,
+    onProbe: (NodeProfile) -> Unit,
     onImport: () -> Unit
 ) {
     val filtered = snapshot.nodes.filter {
@@ -650,6 +672,7 @@ private fun ServersScreen(
             Column(Modifier.weight(1f)) {
                 Text("Ваши узлы", fontSize = 25.sp, fontWeight = FontWeight.Bold)
                 Text("${snapshot.nodes.size} серверов · ${snapshot.subscriptions.size} подписок", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+            Text("Проверка DNS/TCP доступности узла, не VPN-туннеля", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp)
             }
             Button(onClick = onImport) { Icon(Icons.Default.Add, null); Spacer(Modifier.width(4.dp)); Text("Добавить") }
         }
@@ -679,7 +702,10 @@ private fun ServersScreen(
                         selected = node.id == snapshot.selectedNodeId,
                         onClick = { onSelect(node) },
                         onFavorite = { onFavorite(node) },
-                        onDelete = { onDelete(node) }
+                        onDelete = { onDelete(node) },
+                        isProbing = probingNodeId == node.id,
+                        probeSummary = probeResults[node.id],
+                        onProbe = { onProbe(node) }
                     )
                 }
             }
@@ -688,7 +714,16 @@ private fun ServersScreen(
 }
 
 @Composable
-private fun ServerRow(node: NodeProfile, selected: Boolean, onClick: () -> Unit, onFavorite: () -> Unit, onDelete: () -> Unit) {
+private fun ServerRow(
+    node: NodeProfile,
+    selected: Boolean,
+    onClick: () -> Unit,
+    onFavorite: () -> Unit,
+    onDelete: () -> Unit,
+    isProbing: Boolean,
+    probeSummary: String?,
+    onProbe: () -> Unit
+) {
     Card(
         onClick = onClick,
         colors = CardDefaults.cardColors(containerColor = if (selected) Color(0xFF173344) else MaterialTheme.colorScheme.surface),
@@ -704,6 +739,18 @@ private fun ServerRow(node: NodeProfile, selected: Boolean, onClick: () -> Unit,
                 Text(node.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(node.endpointLabel(), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (selected) Text("ВЫБРАН", color = MaterialTheme.colorScheme.primary, fontSize = 9.sp, letterSpacing = 1.sp, fontWeight = FontWeight.Bold)
+                if (probeSummary != null || isProbing) {
+                    Text(
+                        text = if (isProbing) "Проверяем DNS/TCP…" else probeSummary.orEmpty(),
+                        color = if (probeSummary?.startsWith("Ошибка:") == true) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 10.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                TextButton(onClick = onProbe, enabled = !isProbing) {
+                    Text(if (isProbing) "Проверка…" else "Проверить узел", fontSize = 10.sp)
+                }
             }
             IconButton(onClick = onFavorite) {
                 Icon(Icons.Default.Star, contentDescription = "Избранное", tint = if (node.favorite) Color(0xFFFFC46B) else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -811,7 +858,7 @@ private fun SettingsScreen(
             FeatureInfoCard("Сетевое ядро", "В архив не встроен бинарный sing-box/libbox. До интеграции и тестирования ядра приложение не создаёт VPN-туннель.", "Не подключено")
         }
         item {
-            FeatureInfoCard("Версия", "Tornex VPN 0.5.0 · Android 8.0+ · Kotlin / Jetpack Compose.", "Prototype")
+            FeatureInfoCard("Версия", "Tornex VPN 0.6.0 · Android 8.0+ · Kotlin / Jetpack Compose.", "Prototype")
         }
     }
 }
