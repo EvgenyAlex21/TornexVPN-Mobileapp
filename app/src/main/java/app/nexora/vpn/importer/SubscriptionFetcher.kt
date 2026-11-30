@@ -1,4 +1,4 @@
-package app.Tornex.vpn.importer
+package app.tornex.vpn.importer
 
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
@@ -25,7 +25,7 @@ object SubscriptionFetcher {
                 connection.readTimeout = 15_000
                 connection.instanceFollowRedirects = false
                 connection.setRequestProperty("Accept", "text/plain, application/json, */*")
-                connection.setRequestProperty("User-Agent", "TornexVPN/0.1 Android")
+                connection.setRequestProperty("User-Agent", "TornexVPN/0.5.0 Android")
                 connection.connect()
                 val status = connection.responseCode
                 if (status in 300..399) {

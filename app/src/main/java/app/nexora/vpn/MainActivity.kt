@@ -1,4 +1,4 @@
-package app.Tornex.vpn
+package app.tornex.vpn
 
 import android.content.Intent
 import android.os.Bundle
@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
@@ -46,6 +47,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -73,12 +75,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.Tornex.vpn.data.AppSnapshot
-import app.Tornex.vpn.data.EncryptedProfileStore
-import app.Tornex.vpn.data.NodeProfile
-import app.Tornex.vpn.data.SubscriptionProfile
-import app.Tornex.vpn.importer.ProfileParser
-import app.Tornex.vpn.importer.SubscriptionFetcher
+import app.tornex.vpn.data.AppSnapshot
+import app.tornex.vpn.data.EncryptedProfileStore
+import app.tornex.vpn.data.NodeProfile
+import app.tornex.vpn.data.SubscriptionProfile
+import app.tornex.vpn.importer.ProfileParser
+import app.tornex.vpn.engine.config.SingBoxConfigBuilder
+import app.tornex.vpn.importer.SubscriptionFetcher
+import app.tornex.vpn.subscription.SubscriptionManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -86,18 +90,18 @@ import java.io.InputStream
 import java.util.UUID
 
 class MainActivity : ComponentActivity() {
-    private var pendingDeepLink by mutableStateOf<String?>(null)
+    private var pendingImportText by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        pendingDeepLink = intent?.dataString
+        pendingImportText = extractImportText(intent)
         val store = EncryptedProfileStore(noBackupFilesDir)
         setContent {
-            TornexApp(
+            NexoraApp(
                 store = store,
-                initialLink = pendingDeepLink,
-                onDeepLinkConsumed = {
-                    pendingDeepLink = null
+                initialImportText = pendingImportText,
+                onImportIntentConsumed = {
+                    pendingImportText = null
                     setIntent(Intent(this, MainActivity::class.java))
                 }
             )
@@ -107,7 +111,16 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        pendingDeepLink = intent.dataString
+        pendingImportText = extractImportText(intent)
+    }
+
+    private fun extractImportText(source: Intent?): String? {
+        if (source == null) return null
+        return when (source.action) {
+            Intent.ACTION_SEND -> source.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+            Intent.ACTION_PROCESS_TEXT -> source.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()
+            else -> source.dataString
+        }?.trim()?.takeIf { it.isNotEmpty() }
     }
 }
 
@@ -115,7 +128,7 @@ private enum class Tab(val title: String) {
     HOME("Главная"), SERVERS("Серверы"), ROUTING("Маршруты"), SETTINGS("Настройки")
 }
 
-private val TornexColors = darkColorScheme(
+private val NexoraColors = darkColorScheme(
     primary = Color(0xFF66E0C2),
     onPrimary = Color(0xFF06251F),
     secondary = Color(0xFF8DAAFF),
@@ -129,7 +142,7 @@ private val TornexColors = darkColorScheme(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun TornexApp(store: EncryptedProfileStore, initialLink: String?, onDeepLinkConsumed: () -> Unit) {
+private fun NexoraApp(store: EncryptedProfileStore, initialImportText: String?, onImportIntentConsumed: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var snapshot by remember { mutableStateOf(AppSnapshot()) }
@@ -141,6 +154,10 @@ private fun TornexApp(store: EncryptedProfileStore, initialLink: String?, onDeep
     var importText by remember { mutableStateOf("") }
     var isImporting by remember { mutableStateOf(false) }
     var searchText by remember { mutableStateOf("") }
+    var pendingExportContent by remember { mutableStateOf<String?>(null) }
+    var refreshingSubscriptionId by remember { mutableStateOf<String?>(null) }
+    var nodePendingDelete by remember { mutableStateOf<NodeProfile?>(null) }
+    var subscriptionPendingDelete by remember { mutableStateOf<SubscriptionProfile?>(null) }
 
     fun notifyUser(text: String) {
         Toast.makeText(context, text, Toast.LENGTH_LONG).show()
@@ -191,6 +208,27 @@ private fun TornexApp(store: EncryptedProfileStore, initialLink: String?, onDeep
         notifyUser("Импортировано серверов: ${importedNodes.size}")
     }
 
+    suspend fun refreshSubscriptionNow(subscription: SubscriptionProfile): Int {
+        require(vaultAvailable) { "Хранилище не открыто; обновление заблокировано" }
+        val currentSubscription = snapshot.subscriptions.firstOrNull { it.id == subscription.id }
+            ?: throw IllegalArgumentException("Подписка больше не существует")
+        val body = withContext(Dispatchers.IO) { SubscriptionFetcher.fetch(currentSubscription.url) }
+        val parsed = withContext(Dispatchers.Default) { ProfileParser.parseText(body).distinctBy { it.rawConfig } }
+        val next = SubscriptionManager.mergeRefresh(snapshot, currentSubscription.id, parsed)
+        commitSnapshot(next)
+        return next.subscriptions.first { it.id == currentSubscription.id }.nodeIds.size
+    }
+
+    suspend fun deleteNodeNow(node: NodeProfile) {
+        require(vaultAvailable) { "Хранилище не открыто; удаление заблокировано" }
+        commitSnapshot(SubscriptionManager.removeNode(snapshot, node.id))
+    }
+
+    suspend fun deleteSubscriptionNow(subscription: SubscriptionProfile) {
+        require(vaultAvailable) { "Хранилище не открыто; удаление заблокировано" }
+        commitSnapshot(SubscriptionManager.removeSubscription(snapshot, subscription.id))
+    }
+
     LaunchedEffect(Unit) {
         runCatching { withContext(Dispatchers.IO) { store.load() } }
             .onSuccess {
@@ -201,11 +239,12 @@ private fun TornexApp(store: EncryptedProfileStore, initialLink: String?, onDeep
         isLoaded = true
     }
 
-    LaunchedEffect(initialLink, isLoaded) {
-        if (isLoaded && !initialLink.isNullOrBlank()) {
-            runCatching { importTextNow(initialLink) }
-                .onFailure { notifyUser("Импорт по ссылке не выполнен: ${it.message}") }
-            onDeepLinkConsumed()
+    LaunchedEffect(initialImportText, isLoaded) {
+        if (isLoaded && !initialImportText.isNullOrBlank()) {
+            runCatching { importTextNow(initialImportText) }
+                .onSuccess { activeTab = Tab.SERVERS }
+                .onFailure { notifyUser("Импорт из внешнего приложения не выполнен: ${it.message}") }
+            onImportIntentConsumed()
         }
     }
 
@@ -224,7 +263,23 @@ private fun TornexApp(store: EncryptedProfileStore, initialLink: String?, onDeep
         }
     }
 
-    MaterialTheme(colorScheme = TornexColors) {
+    val configExporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        val content = pendingExportContent
+        pendingExportContent = null
+        if (uri != null && content != null) {
+            scope.launch {
+                runCatching {
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri, "wt")?.bufferedWriter(Charsets.UTF_8)?.use { it.write(content) }
+                            ?: throw IllegalStateException("Не удалось создать файл")
+                    }
+                }.onSuccess { notifyUser("JSON сохранён. В нём есть ключи и пароли — храните файл безопасно.") }
+                    .onFailure { notifyUser("Экспорт не выполнен: ${it.message}") }
+            }
+        }
+    }
+
+    MaterialTheme(colorScheme = NexoraColors) {
         Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Scaffold(
                 contentWindowInsets = WindowInsets.navigationBars,
@@ -232,7 +287,7 @@ private fun TornexApp(store: EncryptedProfileStore, initialLink: String?, onDeep
                     TopAppBar(
                         title = {
                             Column {
-                                Text("Tornex", fontWeight = FontWeight.Black, letterSpacing = 2.sp, fontSize = 17.sp)
+                                Text("NEXORA", fontWeight = FontWeight.Black, letterSpacing = 2.sp, fontSize = 17.sp)
                                 Text("VPN CLIENT", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 9.sp, letterSpacing = 2.sp)
                             }
                         },
@@ -268,7 +323,18 @@ private fun TornexApp(store: EncryptedProfileStore, initialLink: String?, onDeep
                             onImport = { showImportDialog = true },
                             onImportFile = { filePicker.launch(arrayOf("text/*", "application/json", "application/octet-stream")) },
                             onOpenServers = { activeTab = Tab.SERVERS },
-                            onConnect = { showEngineInfo = true }
+                            onConnect = { showEngineInfo = true },
+                            onExportSelected = {
+                                val selected = snapshot.nodes.firstOrNull { it.id == snapshot.selectedNodeId } ?: snapshot.nodes.firstOrNull()
+                                if (selected == null) notifyUser("Сначала импортируйте сервер")
+                                else runCatching { SingBoxConfigBuilder.build(selected) }
+                                    .onSuccess { content ->
+                                        pendingExportContent = content
+                                        val safeName = selected.name.replace(Regex("[^A-Za-z0-9._-]+"), "_").take(40).ifBlank { "server" }
+                                        configExporter.launch("tornex-$safeName.json")
+                                    }
+                                    .onFailure { notifyUser("Не удалось подготовить конфигурацию: ${it.message}") }
+                            }
                         )
                         Tab.SERVERS -> ServersScreen(
                             snapshot = snapshot,
@@ -278,10 +344,26 @@ private fun TornexApp(store: EncryptedProfileStore, initialLink: String?, onDeep
                             onFavorite = { node ->
                                 saveSnapshot(snapshot.copy(nodes = snapshot.nodes.map { if (it.id == node.id) it.copy(favorite = !it.favorite) else it }))
                             },
+                            onDelete = { nodePendingDelete = it },
                             onImport = { showImportDialog = true }
                         )
                         Tab.ROUTING -> RoutingScreen()
-                        Tab.SETTINGS -> SettingsScreen(snapshot = snapshot)
+                        Tab.SETTINGS -> SettingsScreen(
+                            snapshot = snapshot,
+                            refreshingSubscriptionId = refreshingSubscriptionId,
+                            onDeleteSubscription = { subscriptionPendingDelete = it },
+                            onRefreshSubscription = { subscription ->
+                                if (refreshingSubscriptionId == null) {
+                                    refreshingSubscriptionId = subscription.id
+                                    scope.launch {
+                                        runCatching { refreshSubscriptionNow(subscription) }
+                                            .onSuccess { count -> notifyUser("Подписка обновлена. Серверов: $count") }
+                                            .onFailure { error -> notifyUser("Не удалось обновить подписку: ${error.message}") }
+                                        refreshingSubscriptionId = null
+                                    }
+                                }
+                            }
+                        )
                     }
                     if (!isLoaded) {
                         Box(Modifier.fillMaxSize().background(Color(0x990A1020)), contentAlignment = Alignment.Center) {
@@ -299,7 +381,7 @@ private fun TornexApp(store: EncryptedProfileStore, initialLink: String?, onDeep
             title = { Text("Добавить подключение") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Вставьте ссылку сервера, несколько ссылок (по одной на строку) или HTTPS-ссылку подписки.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Вставьте ссылку сервера, несколько ссылок (по одной на строку) или HTTPS-ссылку подписки. WireGuard .conf можно выбрать через кнопку «Из файла».", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     OutlinedTextField(
                         value = importText,
                         onValueChange = { importText = it },
@@ -348,6 +430,44 @@ private fun TornexApp(store: EncryptedProfileStore, initialLink: String?, onDeep
             confirmButton = { TextButton(onClick = { showEngineInfo = false }) { Text("Понятно") } }
         )
     }
+
+    nodePendingDelete?.let { node ->
+        AlertDialog(
+            onDismissRequest = { nodePendingDelete = null },
+            title = { Text("Удалить сервер?") },
+            text = { Text("${node.name} (${node.endpointLabel()}) будет удалён из локального списка.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    nodePendingDelete = null
+                    scope.launch {
+                        runCatching { deleteNodeNow(node) }
+                            .onSuccess { notifyUser("Сервер удалён") }
+                            .onFailure { notifyUser("Не удалось удалить сервер: ${it.message}") }
+                    }
+                }) { Text("Удалить") }
+            },
+            dismissButton = { TextButton(onClick = { nodePendingDelete = null }) { Text("Отмена") } }
+        )
+    }
+
+    subscriptionPendingDelete?.let { subscription ->
+        AlertDialog(
+            onDismissRequest = { subscriptionPendingDelete = null },
+            title = { Text("Удалить подписку?") },
+            text = { Text("Подписка «${subscription.name}» и все импортированные из неё серверы будут удалены из локального хранилища.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    subscriptionPendingDelete = null
+                    scope.launch {
+                        runCatching { deleteSubscriptionNow(subscription) }
+                            .onSuccess { notifyUser("Подписка и её серверы удалены") }
+                            .onFailure { notifyUser("Не удалось удалить подписку: ${it.message}") }
+                    }
+                }) { Text("Удалить") }
+            },
+            dismissButton = { TextButton(onClick = { subscriptionPendingDelete = null }) { Text("Отмена") } }
+        )
+    }
 }
 
 @Composable
@@ -356,7 +476,8 @@ private fun HomeScreen(
     onImport: () -> Unit,
     onImportFile: () -> Unit,
     onOpenServers: () -> Unit,
-    onConnect: () -> Unit
+    onConnect: () -> Unit,
+    onExportSelected: () -> Unit
 ) {
     val selected = snapshot.nodes.firstOrNull { it.id == snapshot.selectedNodeId }
         ?: snapshot.nodes.firstOrNull()
@@ -427,6 +548,17 @@ private fun HomeScreen(
                 EmptyServerCard(onImport = onImport, onImportFile = onImportFile)
             } else {
                 SelectedNodeCard(node = selected, onOpenServers = onOpenServers)
+            }
+        }
+        item {
+            OutlinedButton(
+                onClick = onExportSelected,
+                enabled = selected != null,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Default.Lock, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text("Экспорт конфигурации sing-box")
             }
         }
         item {
@@ -506,6 +638,7 @@ private fun ServersScreen(
     onQueryChange: (String) -> Unit,
     onSelect: (NodeProfile) -> Unit,
     onFavorite: (NodeProfile) -> Unit,
+    onDelete: (NodeProfile) -> Unit,
     onImport: () -> Unit
 ) {
     val filtered = snapshot.nodes.filter {
@@ -535,7 +668,7 @@ private fun ServersScreen(
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.Default.Router, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(40.dp))
                     Text(if (snapshot.nodes.isEmpty()) "Серверов ещё нет" else "Ничего не найдено", fontWeight = FontWeight.SemiBold)
-                    Text("Добавьте VLESS, VMess, Trojan, Shadowsocks, Hysteria2 или SOCKS.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                    Text("Добавьте VLESS, VMess, Trojan, Shadowsocks, Hysteria2, TUIC, AnyTLS, SOCKS или WireGuard .conf.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                 }
             }
         } else {
@@ -545,7 +678,8 @@ private fun ServersScreen(
                         node = node,
                         selected = node.id == snapshot.selectedNodeId,
                         onClick = { onSelect(node) },
-                        onFavorite = { onFavorite(node) }
+                        onFavorite = { onFavorite(node) },
+                        onDelete = { onDelete(node) }
                     )
                 }
             }
@@ -554,7 +688,7 @@ private fun ServersScreen(
 }
 
 @Composable
-private fun ServerRow(node: NodeProfile, selected: Boolean, onClick: () -> Unit, onFavorite: () -> Unit) {
+private fun ServerRow(node: NodeProfile, selected: Boolean, onClick: () -> Unit, onFavorite: () -> Unit, onDelete: () -> Unit) {
     Card(
         onClick = onClick,
         colors = CardDefaults.cardColors(containerColor = if (selected) Color(0xFF173344) else MaterialTheme.colorScheme.surface),
@@ -571,8 +705,11 @@ private fun ServerRow(node: NodeProfile, selected: Boolean, onClick: () -> Unit,
                 Text(node.endpointLabel(), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (selected) Text("ВЫБРАН", color = MaterialTheme.colorScheme.primary, fontSize = 9.sp, letterSpacing = 1.sp, fontWeight = FontWeight.Bold)
             }
-            TextButton(onClick = onFavorite) {
+            IconButton(onClick = onFavorite) {
                 Icon(Icons.Default.Star, contentDescription = "Избранное", tint = if (node.favorite) Color(0xFFFFC46B) else MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            IconButton(onClick = onDelete) {
+                Icon(Icons.Default.DeleteOutline, contentDescription = "Удалить сервер", tint = MaterialTheme.colorScheme.error)
             }
         }
     }
@@ -612,7 +749,12 @@ private fun FeatureInfoCard(title: String, description: String, status: String) 
 }
 
 @Composable
-private fun SettingsScreen(snapshot: AppSnapshot) {
+private fun SettingsScreen(
+    snapshot: AppSnapshot,
+    refreshingSubscriptionId: String?,
+    onDeleteSubscription: (SubscriptionProfile) -> Unit,
+    onRefreshSubscription: (SubscriptionProfile) -> Unit
+) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(18.dp),
@@ -629,13 +771,47 @@ private fun SettingsScreen(snapshot: AppSnapshot) {
             FeatureInfoCard("Передача данных", "Приложение не отправляет конфигурации на собственный сервер. Подписки запрашиваются напрямую у указанного HTTPS-адреса.", "Локально")
         }
         item {
-            FeatureInfoCard("Подписки", "Сохранено подписок: ${snapshot.subscriptions.size}. Автоматическое расписание обновления будет добавлено вместе с фоновым сервисом.", "Ручной импорт")
+            FeatureInfoCard(
+                "Подписки",
+                "Сохранено подписок: ${snapshot.subscriptions.size}. Обновление выполняется вручную по HTTPS; при успешном обновлении старые узлы подписки заменяются новыми.",
+                "Ручное обновление"
+            )
+        }
+        if (snapshot.subscriptions.isEmpty()) {
+            item { Text("Пока нет сохранённых подписок.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp) }
+        } else {
+            items(snapshot.subscriptions, key = { it.id }) { subscription ->
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), shape = RoundedCornerShape(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(subscription.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${subscription.nodeIds.size} серверов · HTTPS", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
+                        }
+                        OutlinedButton(
+                            onClick = { onRefreshSubscription(subscription) },
+                            enabled = refreshingSubscriptionId == null
+                        ) {
+                            Text(if (refreshingSubscriptionId == subscription.id) "Обновление…" else "Обновить")
+                        }
+                        IconButton(
+                            onClick = { onDeleteSubscription(subscription) },
+                            enabled = refreshingSubscriptionId == null
+                        ) {
+                            Icon(Icons.Default.DeleteOutline, contentDescription = "Удалить подписку", tint = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
+            }
         }
         item {
             FeatureInfoCard("Сетевое ядро", "В архив не встроен бинарный sing-box/libbox. До интеграции и тестирования ядра приложение не создаёт VPN-туннель.", "Не подключено")
         }
         item {
-            FeatureInfoCard("Версия", "Tornex VPN 0.1.0 · Android 8.0+ · исходный проект Kotlin / Jetpack Compose.", "Prototype")
+            FeatureInfoCard("Версия", "Tornex VPN 0.5.0 · Android 8.0+ · Kotlin / Jetpack Compose.", "Prototype")
         }
     }
 }

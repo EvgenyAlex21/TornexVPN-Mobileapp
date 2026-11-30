@@ -1,4 +1,4 @@
-package app.Tornex.vpn.data
+package app.tornex.vpn.data
 
 import java.util.UUID
 

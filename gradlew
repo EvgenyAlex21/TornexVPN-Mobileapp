@@ -2,7 +2,7 @@
 # Small wrapper bootstrapper. Downloads the pinned Gradle distribution on first use.
 set -eu
 GRADLE_VERSION="8.13"
-BASE="${GRADLE_USER_HOME:-$HOME/.gradle}/wrapper/dists/Tornex-gradle-${GRADLE_VERSION}"
+BASE="${GRADLE_USER_HOME:-$HOME/.gradle}/wrapper/dists/tornex-gradle-${GRADLE_VERSION}"
 GRADLE_HOME="$BASE/gradle-${GRADLE_VERSION}"
 if [ ! -x "$GRADLE_HOME/bin/gradle" ]; then
   mkdir -p "$BASE"

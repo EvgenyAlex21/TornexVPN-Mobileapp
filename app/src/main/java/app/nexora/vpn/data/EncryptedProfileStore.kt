@@ -1,4 +1,4 @@
-package app.Tornex.vpn.data
+package app.tornex.vpn.data
 
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -20,8 +20,8 @@ import javax.crypto.spec.GCMParameterSpec
  * The ciphertext is stored in noBackupFilesDir and excluded from Android backup.
  */
 class EncryptedProfileStore(private val directory: File) {
-    private val vaultFile = File(directory, "Tornex-vault.bin")
-    private val alias = "Tornex.vault.aes.v1"
+    private val vaultFile = File(directory, "tornex-vault.bin")
+    private val alias = "tornex.vault.aes.v1"
     private val magic = byteArrayOf('N'.code.toByte(), 'X'.code.toByte(), 'R'.code.toByte(), '1'.code.toByte())
     private val ivSize = 12
 
@@ -47,7 +47,7 @@ class EncryptedProfileStore(private val directory: File) {
         val encrypted = cipher.doFinal(encodeSnapshot(snapshot).toByteArray(StandardCharsets.UTF_8))
         val iv = cipher.iv
         val output = magic + iv + encrypted
-        val temp = File(directory, "Tornex-vault.tmp")
+        val temp = File(directory, "tornex-vault.tmp")
         FileOutputStream(temp).use { stream ->
             stream.write(output)
             stream.fd.sync()

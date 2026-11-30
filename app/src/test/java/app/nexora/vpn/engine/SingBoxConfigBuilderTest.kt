@@ -1,0 +1,156 @@
+package app.tornex.vpn.engine
+
+import app.tornex.vpn.engine.config.SingBoxConfigBuilder
+import app.tornex.vpn.importer.ProfileParser
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.Base64
+
+class SingBoxConfigBuilderTest {
+    @Test
+    fun buildsVlessRealityWebSocketConfig() {
+        val profile = ProfileParser.parseLink(
+            "vless://11111111-1111-1111-1111-111111111111@edge.example:443" +
+                "?security=reality&sni=cdn.example&pbk=PUBLIC_KEY&sid=0123&fp=chrome" +
+                "&type=ws&host=cdn.example&path=%2Fgateway#Amsterdam"
+        )
+        val config = JSONObject(SingBoxConfigBuilder.build(profile))
+        val outbound = config.getJSONArray("outbounds").getJSONObject(0)
+        assertEquals("vless", outbound.getString("type"))
+        assertEquals("11111111-1111-1111-1111-111111111111", outbound.getString("uuid"))
+        assertEquals("cdn.example", outbound.getJSONObject("tls").getString("server_name"))
+        assertEquals("PUBLIC_KEY", outbound.getJSONObject("tls").getJSONObject("reality").getString("public_key"))
+        assertEquals("/gateway", outbound.getJSONObject("transport").getString("path"))
+        assertTrue(config.getJSONObject("route").getBoolean("auto_detect_interface"))
+    }
+
+    @Test
+    fun buildsVmessTlsWebSocketConfig() {
+        val vmess = """{"v":"2","ps":"Test","add":"vmess.example","port":"443","id":"11111111-1111-1111-1111-111111111111","aid":"0","scy":"auto","net":"ws","host":"cdn.example","path":"/ws","tls":"tls","sni":"cdn.example","fp":"chrome"}"""
+        val link = "vmess://" + Base64.getEncoder().encodeToString(vmess.toByteArray())
+        val profile = ProfileParser.parseLink(link)
+        val outbound = JSONObject(SingBoxConfigBuilder.build(profile)).getJSONArray("outbounds").getJSONObject(0)
+        assertEquals("vmess", outbound.getString("type"))
+        assertEquals("cdn.example", outbound.getJSONObject("tls").getString("server_name"))
+        assertEquals("ws", outbound.getJSONObject("transport").getString("type"))
+    }
+
+    @Test
+    fun buildsTrojanAndShadowsocks() {
+        val trojan = ProfileParser.parseLink("trojan://pass@example.org:443?sni=front.example#Frankfurt")
+        val trojanOut = JSONObject(SingBoxConfigBuilder.build(trojan)).getJSONArray("outbounds").getJSONObject(0)
+        assertEquals("trojan", trojanOut.getString("type"))
+        assertTrue(trojanOut.getJSONObject("tls").getBoolean("enabled"))
+
+        val shadowsocks = ProfileParser.parseLink("ss://YWVzLTI1Ni1nY206cGFzcw==@example.net:8388#Tokyo")
+        val ssOut = JSONObject(SingBoxConfigBuilder.build(shadowsocks)).getJSONArray("outbounds").getJSONObject(0)
+        assertEquals("aes-256-gcm", ssOut.getString("method"))
+        assertEquals("pass", ssOut.getString("password"))
+    }
+
+    @Test
+    fun buildsSocksAndHysteria2() {
+        val socks = ProfileParser.parseLink("socks5://user:pass@example.org:1080#SOCKS")
+        val socksOut = JSONObject(SingBoxConfigBuilder.build(socks)).getJSONArray("outbounds").getJSONObject(0)
+        assertEquals("user", socksOut.getString("username"))
+        assertEquals("pass", socksOut.getString("password"))
+
+        val hy2 = ProfileParser.parseLink("hy2://secret@example.net:443?obfs=salamander&obfs-password=hidden&sni=cdn.example#Fast")
+        val hy2Out = JSONObject(SingBoxConfigBuilder.build(hy2)).getJSONArray("outbounds").getJSONObject(0)
+        assertEquals("hysteria2", hy2Out.getString("type"))
+        assertEquals("secret", hy2Out.getString("password"))
+        assertEquals("salamander", hy2Out.getJSONObject("obfs").getString("type"))
+        assertFalse(hy2Out.getJSONObject("tls").optBoolean("insecure", false))
+    }
+    @Test
+    fun buildsLegacyBase64ShadowsocksLink() {
+        val credentials = Base64.getEncoder().encodeToString("aes-256-gcm:pass@example.net:8388".toByteArray())
+        val profile = ProfileParser.parseLink("ss://$credentials#Legacy")
+        val outbound = JSONObject(SingBoxConfigBuilder.build(profile)).getJSONArray("outbounds").getJSONObject(0)
+        assertEquals("aes-256-gcm", outbound.getString("method"))
+        assertEquals("example.net", outbound.getString("server"))
+    }
+
+    @Test
+    fun rejectsRealityLinkWithoutRequiredKeyMaterial() {
+        val profile = ProfileParser.parseLink(
+            "vless://11111111-1111-1111-1111-111111111111@edge.example:443?security=reality&sni=cdn.example#Broken"
+        )
+        val error = org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            SingBoxConfigBuilder.build(profile)
+        }
+        assertTrue(error.message.orEmpty().contains("публичный ключ pbk"))
+    }
+
+    @Test
+    fun buildsTuicAndAnyTlsOutboundsWithSecureTlsDefaults() {
+        val tuic = ProfileParser.parseLink(
+            "tuic://11111111-1111-1111-1111-111111111111:secret@example.net:443?congestion_control=bbr&udp_relay_mode=quic&heartbeat=15s&sni=front.example#TUIC"
+        )
+        val tuicOut = JSONObject(SingBoxConfigBuilder.build(tuic)).getJSONArray("outbounds").getJSONObject(0)
+        assertEquals("tuic", tuicOut.getString("type"))
+        assertEquals("bbr", tuicOut.getString("congestion_control"))
+        assertEquals("quic", tuicOut.getString("udp_relay_mode"))
+        assertFalse(tuicOut.getJSONObject("tls").optBoolean("insecure", false))
+        assertFalse(tuicOut.getBoolean("zero_rtt_handshake"))
+
+        val anytls = ProfileParser.parseLink(
+            "anytls://secret@example.org:443?sni=front.example&idle_session_check_interval=20s&min_idle_session=2#AnyTLS"
+        )
+        val anytlsOut = JSONObject(SingBoxConfigBuilder.build(anytls)).getJSONArray("outbounds").getJSONObject(0)
+        assertEquals("anytls", anytlsOut.getString("type"))
+        assertEquals("secret", anytlsOut.getString("password"))
+        assertEquals("20s", anytlsOut.getString("idle_session_check_interval"))
+        assertEquals(2, anytlsOut.getInt("min_idle_session"))
+        assertFalse(anytlsOut.getJSONObject("tls").optBoolean("insecure", false))
+    }
+
+    @Test
+    fun buildsWireGuardEndpointConfig() {
+        val privateKey = Base64.getEncoder().encodeToString(ByteArray(32) { it.toByte() })
+        val peerKey = Base64.getEncoder().encodeToString(ByteArray(32) { (it + 1).toByte() })
+        val profile = ProfileParser.parseText("""[Interface]
+PrivateKey = $privateKey
+Address = 10.64.0.2/32
+DNS = 10.64.0.1
+
+[Peer]
+PublicKey = $peerKey
+AllowedIPs = 0.0.0.0/0, ::/0
+Endpoint = wg.example.net:51820
+PersistentKeepalive = 25
+""").single()
+        val config = JSONObject(SingBoxConfigBuilder.build(profile))
+        val endpoint = config.getJSONArray("endpoints").getJSONObject(0)
+        assertEquals("wireguard", endpoint.getString("type"))
+        assertEquals(privateKey, endpoint.getString("private_key"))
+        val peer = endpoint.getJSONArray("peers").getJSONObject(0)
+        assertEquals("wg.example.net", peer.getString("address"))
+        assertEquals(51820, peer.getInt("port"))
+        assertEquals(25, peer.getInt("persistent_keepalive_interval"))
+        assertEquals("wireguard-ep", config.getJSONObject("route").getString("final"))
+        assertEquals("10.64.0.1", config.getJSONObject("dns").getJSONArray("servers").getJSONObject(0).getString("server"))
+    }
+
+    @Test
+    fun mapsHttpAndGrpcTransportFieldsToSingBoxSchema() {
+        val http = ProfileParser.parseLink(
+            "vless://11111111-1111-1111-1111-111111111111@edge.example:443?security=tls&type=http&host=one.example%2Ctwo.example&path=%2Fapi#HTTP"
+        )
+        val httpTransport = JSONObject(SingBoxConfigBuilder.build(http))
+            .getJSONArray("outbounds").getJSONObject(0).getJSONObject("transport")
+        assertEquals("http", httpTransport.getString("type"))
+        assertEquals(2, httpTransport.getJSONArray("host").length())
+
+        val grpc = ProfileParser.parseLink(
+            "vless://11111111-1111-1111-1111-111111111111@edge.example:443?security=tls&type=grpc&serviceName=tunnel#GRPC"
+        )
+        val grpcTransport = JSONObject(SingBoxConfigBuilder.build(grpc))
+            .getJSONArray("outbounds").getJSONObject(0).getJSONObject("transport")
+        assertEquals("tunnel", grpcTransport.getString("service_name"))
+    }
+
+}

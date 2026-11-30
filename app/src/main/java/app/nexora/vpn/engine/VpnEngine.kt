@@ -1,6 +1,6 @@
-package app.Tornex.vpn.engine
+package app.tornex.vpn.engine
 
-import app.Tornex.vpn.data.NodeProfile
+import app.tornex.vpn.data.NodeProfile
 import kotlinx.coroutines.flow.StateFlow
 
 /**

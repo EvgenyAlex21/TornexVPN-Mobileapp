@@ -1,6 +1,6 @@
-package app.Tornex.vpn.importer
+package app.tornex.vpn.importer
 
-import app.Tornex.vpn.data.NodeProfile
+import app.tornex.vpn.data.NodeProfile
 import org.json.JSONObject
 import java.net.URI
 import java.net.URLDecoder
@@ -9,12 +9,29 @@ import java.util.Base64
 
 /** Parser for common share-link formats. Raw input is kept only in the encrypted vault. */
 object ProfileParser {
-    private val supportedSchemes = setOf("vless", "vmess", "trojan", "ss", "socks", "socks5", "hy2", "hysteria2")
+    private val supportedSchemes = setOf("vless", "vmess", "trojan", "ss", "socks", "socks5", "hy2", "hysteria2", "tuic", "anytls")
 
     fun parseText(input: String): List<NodeProfile> {
         val text = input.trim()
         require(text.isNotEmpty()) { "Вставьте ссылку или текст подписки" }
         require(text.toByteArray(StandardCharsets.UTF_8).size <= 1_500_000) { "Импортируемый текст превышает лимит 1,5 МБ" }
+
+        val firstConfigLine = text.removePrefix("\uFEFF").lineSequence()
+            .map { it.trim() }
+            .firstOrNull { it.isNotEmpty() && !it.startsWith("#") && !it.startsWith(";") }
+        if (firstConfigLine.equals("[Interface]", ignoreCase = true)) {
+            val wireGuard = WireGuardConfigParser.parse(text)
+            val firstPeer = wireGuard.peers.first()
+            return listOf(
+                NodeProfile(
+                    name = "WireGuard · ${firstPeer.endpointHost}",
+                    protocol = "WireGuard",
+                    host = firstPeer.endpointHost,
+                    port = firstPeer.endpointPort,
+                    rawConfig = text
+                )
+            )
+        }
 
         if (text.startsWith("{")) {
             val json = JSONObject(text)
@@ -97,6 +114,8 @@ object ProfileParser {
             "ss" -> "Shadowsocks"
             "socks", "socks5" -> "SOCKS5"
             "hy2", "hysteria2" -> "Hysteria2"
+            "tuic" -> "TUIC"
+            "anytls" -> "AnyTLS"
             else -> scheme.uppercase()
         }
         val displayName = uri.rawFragment

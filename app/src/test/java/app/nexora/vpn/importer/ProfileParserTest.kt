@@ -1,4 +1,4 @@
-package app.Tornex.vpn.importer
+package app.tornex.vpn.importer
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
@@ -42,6 +42,61 @@ class ProfileParserTest {
         val body = "vless://11111111-1111-1111-1111-111111111111@one.example:443#One\ntrojan://secret@two.example:443#Two"
         val encoded = Base64.getEncoder().encodeToString(body.toByteArray())
         assertEquals(2, ProfileParser.parseText(encoded).size)
+    }
+
+    @Test
+    fun parsesWireGuardConfigFile() {
+        val key = Base64.getEncoder().encodeToString(ByteArray(32) { it.toByte() })
+        val peerKey = Base64.getEncoder().encodeToString(ByteArray(32) { (it + 1).toByte() })
+        val config = """# WireGuard profile exported by a VPN provider
+; Lines beginning with # or ; are ignored
+[Interface]
+PrivateKey = $key
+Address = 10.64.0.2/32, fd00::2/128
+DNS = 10.64.0.1
+MTU = 1380
+
+[Peer]
+PublicKey = $peerKey
+PresharedKey = $key
+AllowedIPs = 0.0.0.0/0, ::/0
+Endpoint = [2001:db8::1]:51820
+PersistentKeepalive = 25
+Reserved = 1, 2, 255
+"""
+        val node = ProfileParser.parseText(config).single()
+        assertEquals("WireGuard", node.protocol)
+        assertEquals("2001:db8::1", node.host)
+        assertEquals(51820, node.port)
+        val parsed = WireGuardConfigParser.parse(config)
+        assertEquals(listOf("10.64.0.2/32", "fd00::2/128"), parsed.addresses)
+        assertEquals(listOf(1, 2, 255), parsed.peers.single().reserved)
+        assertEquals(25, parsed.peers.single().keepaliveSeconds)
+    }
+
+    @Test
+    fun rejectsWireGuardConfigWithMissingPeerKey() {
+        val key = Base64.getEncoder().encodeToString(ByteArray(32) { it.toByte() })
+        val config = """[Interface]
+PrivateKey = $key
+Address = 10.0.0.2/32
+[Peer]
+Endpoint = example.org:51820
+AllowedIPs = 0.0.0.0/0
+"""
+        assertThrows(IllegalArgumentException::class.java) { ProfileParser.parseText(config) }
+    }
+
+    @Test
+    fun parsesTuicAndAnyTlsLinks() {
+        val tuic = ProfileParser.parseLink(
+            "tuic://11111111-1111-1111-1111-111111111111:secret@example.net:443?congestion_control=bbr#TUIC"
+        )
+        assertEquals("TUIC", tuic.protocol)
+        assertEquals("example.net", tuic.host)
+        val anytls = ProfileParser.parseLink("anytls://secret@example.org:443?sni=front.example#AnyTLS")
+        assertEquals("AnyTLS", anytls.protocol)
+        assertEquals(443, anytls.port)
     }
 
     @Test

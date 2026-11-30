@@ -1,0 +1,437 @@
+package app.tornex.vpn.engine.config
+
+import app.tornex.vpn.data.NodeProfile
+import app.tornex.vpn.importer.WireGuardConfigParser
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URI
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
+import java.util.Base64
+
+/**
+ * Converts supported share links and WireGuard INI files into a sing-box 1.14+ client config.
+ * This class only prepares JSON; it does not start a VPN or establish a TUN.
+ */
+object SingBoxConfigBuilder {
+    private const val PROXY_TAG = "proxy"
+    private const val DNS_TAG = "remote-dns"
+
+    fun build(profile: NodeProfile): String {
+        if (profile.protocol.equals("WireGuard", ignoreCase = true)) {
+            return buildWireGuard(profile)
+        }
+        if (profile.protocol.equals("JSON", ignoreCase = true)) {
+            val supplied = JSONObject(profile.rawConfig)
+            val outbounds = supplied.optJSONArray("outbounds")
+            val looksLikeSingBox = outbounds != null && outbounds.length() > 0 &&
+                (0 until outbounds.length()).any { outbounds.optJSONObject(it)?.has("type") == true }
+            require(looksLikeSingBox) {
+                "Для запуска требуется sing-box JSON с массивом outbounds и полями type; Xray JSON пока можно только хранить"
+            }
+            return supplied.toString(2)
+        }
+
+        val outbound = buildOutbound(profile)
+        val inbounds = JSONArray().put(
+            JSONObject()
+                .put("type", "tun")
+                .put("tag", "tun-in")
+                .put("address", JSONArray().put("172.19.0.1/30").put("fdfe:dcba:9876::1/126"))
+                .put("mtu", 1400)
+                .put("auto_route", true)
+                .put("dns_mode", "hijack")
+                .put("stack", "system")
+        )
+        val outbounds = JSONArray()
+            .put(outbound)
+            .put(JSONObject().put("type", "direct").put("tag", "direct"))
+            .put(JSONObject().put("type", "block").put("tag", "block"))
+
+        val dns = JSONObject()
+            .put(
+                "servers",
+                JSONArray()
+                    .put(bootstrapDnsServer())
+                    .put(remoteDnsServer(PROXY_TAG))
+            )
+            .put("final", DNS_TAG)
+            .put("strategy", "prefer_ipv4")
+
+        val route = JSONObject()
+            .put("default_domain_resolver", "bootstrap-dns")
+            .put("auto_detect_interface", true)
+            .put("final", PROXY_TAG)
+
+        return JSONObject()
+            .put("log", JSONObject().put("level", "warn"))
+            .put("dns", dns)
+            .put("inbounds", inbounds)
+            .put("outbounds", outbounds)
+            .put("route", route)
+            .toString(2)
+    }
+
+
+    private fun buildWireGuard(profile: NodeProfile): String {
+        val config = WireGuardConfigParser.parse(profile.rawConfig)
+        val endpointTag = "wireguard-ep"
+        val peers = JSONArray().apply {
+            config.peers.forEach { peer ->
+                val item = JSONObject()
+                    .put("address", peer.endpointHost)
+                    .put("port", peer.endpointPort)
+                    .put("public_key", peer.publicKey)
+                    .put("allowed_ips", JSONArray(peer.allowedIps))
+                peer.preSharedKey?.let { item.put("pre_shared_key", it) }
+                peer.keepaliveSeconds?.let { item.put("persistent_keepalive_interval", it) }
+                if (peer.reserved.isNotEmpty()) item.put("reserved", JSONArray(peer.reserved))
+                put(item)
+            }
+        }
+        val endpoint = JSONObject()
+            .put("type", "wireguard")
+            .put("tag", endpointTag)
+            .put("system", false)
+            .put("mtu", config.mtu)
+            .put("address", JSONArray(config.addresses))
+            .put("private_key", config.privateKey)
+            .put("peers", peers)
+        val endpoints = JSONArray().put(endpoint)
+        val dnsServers = JSONArray().put(bootstrapDnsServer())
+        if (config.dnsServers.isEmpty()) {
+            dnsServers.put(remoteDnsServer(endpointTag))
+        } else {
+            config.dnsServers.forEachIndexed { index, server ->
+                dnsServers.put(
+                    JSONObject()
+                        .put("type", "udp")
+                        .put("tag", "wg-dns-$index")
+                        .put("server", server)
+                        .put("server_port", 53)
+                        .put("detour", endpointTag)
+                )
+            }
+        }
+        val dns = JSONObject()
+            .put("servers", dnsServers)
+            .put("final", if (config.dnsServers.isEmpty()) DNS_TAG else "wg-dns-0")
+            .put("strategy", "prefer_ipv4")
+        val inbounds = JSONArray().put(
+            JSONObject()
+                .put("type", "tun")
+                .put("tag", "tun-in")
+                .put("address", JSONArray().put("172.19.0.1/30").put("fdfe:dcba:9876::1/126"))
+                .put("mtu", 1400)
+                .put("auto_route", true)
+                .put("dns_mode", "hijack")
+                .put("stack", "system")
+        )
+        val outbounds = JSONArray()
+            .put(JSONObject().put("type", "direct").put("tag", "direct"))
+            .put(JSONObject().put("type", "block").put("tag", "block"))
+        val route = JSONObject()
+            .put("default_domain_resolver", "bootstrap-dns")
+            .put("final", endpointTag)
+        return JSONObject()
+            .put("log", JSONObject().put("level", "warn"))
+            .put("dns", dns)
+            .put("inbounds", inbounds)
+            .put("endpoints", endpoints)
+            .put("outbounds", outbounds)
+            .put("route", route)
+            .toString(2)
+    }
+
+    private fun bootstrapDnsServer(): JSONObject = JSONObject()
+        .put("type", "udp")
+        .put("tag", "bootstrap-dns")
+        .put("server", "1.1.1.1")
+        .put("server_port", 53)
+
+    private fun remoteDnsServer(detourTag: String): JSONObject = JSONObject()
+        .put("type", "https")
+        .put("tag", DNS_TAG)
+        .put("server", "1.1.1.1")
+        .put("server_port", 443)
+        .put("path", "/dns-query")
+        .put("tls", JSONObject().put("enabled", true).put("server_name", "cloudflare-dns.com"))
+        .put("detour", detourTag)
+
+    private fun buildOutbound(profile: NodeProfile): JSONObject {
+        val raw = profile.rawConfig.trim()
+        val scheme = raw.substringBefore("://", "").lowercase()
+        require(scheme.isNotBlank()) { "Неизвестный формат ссылки сервера" }
+
+        return when (scheme) {
+            "vmess" -> buildVmess(raw)
+            "vless", "trojan", "ss", "socks", "socks5", "hy2", "hysteria2", "tuic", "anytls" -> {
+                val uri = if (scheme == "ss") parseShadowsocksUri(raw) else URI(raw)
+                require(!uri.host.isNullOrBlank() && uri.port in 1..65535) { "В ссылке отсутствует адрес сервера или порт" }
+                when (scheme) {
+                    "vless" -> buildVless(uri)
+                    "trojan" -> buildTrojan(uri)
+                    "ss" -> buildShadowsocks(uri)
+                    "socks", "socks5" -> buildSocks(uri)
+                    "tuic" -> buildTuic(uri)
+                    "anytls" -> buildAnyTls(uri)
+                    else -> buildHysteria2(uri)
+                }
+            }
+            else -> throw IllegalArgumentException("Протокол $scheme пока нельзя преобразовать в sing-box")
+        }
+    }
+
+    private fun buildVless(uri: URI): JSONObject {
+        val userId = decode(uri.rawUserInfo.orEmpty())
+        require(userId.isNotBlank()) { "В VLESS-ссылке отсутствует UUID" }
+        val q = query(uri)
+        val result = baseOutbound("vless", uri).put("uuid", userId)
+        q["flow"]?.takeIf { it.isNotBlank() }?.let { result.put("flow", it) }
+        addTls(result, uri.host, q, q["security"] == "tls" || q["security"] == "reality")
+        addTransport(result, q["type"] ?: q["network"], q["path"], q["host"], q["serviceName"] ?: q["service_name"])
+        return result
+    }
+
+    private fun buildVmess(raw: String): JSONObject {
+        val encoded = raw.substringAfter("vmess://", "").substringBefore('#').substringBefore('?')
+        val decoded = decodeBase64(encoded) ?: throw IllegalArgumentException("Некорректная Base64-ссылка VMess")
+        val data = JSONObject(String(decoded, StandardCharsets.UTF_8))
+        val host = data.optString("add").trim()
+        val port = data.optString("port").toIntOrNull() ?: data.optInt("port", -1)
+        val uuid = data.optString("id").trim()
+        require(host.isNotBlank() && port in 1..65535 && uuid.isNotBlank()) { "В VMess отсутствуют обязательные параметры" }
+
+        val result = JSONObject()
+            .put("type", "vmess")
+            .put("tag", PROXY_TAG)
+            .put("server", host)
+            .put("server_port", port)
+            .put("uuid", uuid)
+            .put("security", data.optString("scy").ifBlank { "auto" })
+            .put("alter_id", data.optInt("aid", 0))
+
+        if (data.optString("tls").equals("tls", ignoreCase = true)) {
+            val q = mutableMapOf<String, String>()
+            q["sni"] = data.optString("sni").ifBlank { data.optString("host") }
+            q["fp"] = data.optString("fp")
+            q["alpn"] = data.optString("alpn")
+            addTls(result, host, q, true)
+        }
+        addTransport(
+            result,
+            data.optString("net").ifBlank { "tcp" },
+            data.optString("path"),
+            data.optString("host"),
+            data.optString("path")
+        )
+        return result
+    }
+
+    private fun buildTrojan(uri: URI): JSONObject {
+        val password = decode(uri.rawUserInfo.orEmpty())
+        require(password.isNotBlank()) { "В Trojan-ссылке отсутствует пароль" }
+        val q = query(uri)
+        val result = baseOutbound("trojan", uri).put("password", password)
+        addTls(result, uri.host, q, true)
+        addTransport(result, q["type"] ?: q["network"], q["path"], q["host"], q["serviceName"] ?: q["service_name"])
+        return result
+    }
+
+    /** Supports both SIP002 links and legacy links with a fully Base64-encoded authority. */
+    private fun parseShadowsocksUri(raw: String): URI {
+        val body = raw.removePrefix("ss://")
+        val fragment = body.substringAfter('#', "").let { if (it.isNotBlank()) "#$it" else "" }
+        val withoutFragment = body.substringBefore('#')
+        val query = withoutFragment.indexOf('?').let { if (it >= 0) withoutFragment.substring(it) else "" }
+        val authority = withoutFragment.substringBefore('?')
+        if (!authority.contains('@')) {
+            val decoded = decodeBase64(authority)
+                ?: throw IllegalArgumentException("Некорректная Base64-ссылка Shadowsocks")
+            return URI("ss://${String(decoded, StandardCharsets.UTF_8)}$query$fragment")
+        }
+        val userInfo = authority.substringBefore('@')
+        if (!decode(userInfo).contains(':')) {
+            val decoded = decodeBase64(userInfo)
+                ?: throw IllegalArgumentException("Некорректные данные авторизации Shadowsocks")
+            return URI("ss://${String(decoded, StandardCharsets.UTF_8)}@${authority.substringAfter('@')}$query$fragment")
+        }
+        return URI(raw)
+    }
+
+    private fun buildShadowsocks(uri: URI): JSONObject {
+        val userInfo = decode(uri.rawUserInfo.orEmpty())
+        val credentials = if (userInfo.contains(':')) userInfo else {
+            val decoded = decodeBase64(userInfo)
+                ?: throw IllegalArgumentException("Некорректные данные авторизации Shadowsocks")
+            String(decoded, StandardCharsets.UTF_8)
+        }
+        val method = credentials.substringBefore(':')
+        val password = credentials.substringAfter(':', "")
+        require(method.isNotBlank() && password.isNotBlank()) { "В Shadowsocks-ссылке отсутствуют метод шифрования или пароль" }
+        return baseOutbound("shadowsocks", uri)
+            .put("method", method)
+            .put("password", password)
+    }
+
+    private fun buildSocks(uri: URI): JSONObject {
+        val result = baseOutbound("socks", uri)
+        val userInfo = uri.rawUserInfo?.let(::decode).orEmpty()
+        if (userInfo.isNotBlank()) {
+            result.put("username", userInfo.substringBefore(':'))
+            if (userInfo.contains(':')) result.put("password", userInfo.substringAfter(':'))
+        }
+        return result
+    }
+
+    private fun buildTuic(uri: URI): JSONObject {
+        val credentials = decode(uri.rawUserInfo.orEmpty())
+        val uuid = credentials.substringBefore(':')
+        val password = credentials.substringAfter(':', "")
+        require(uuid.isNotBlank() && password.isNotBlank()) { "В TUIC-ссылке ожидаются UUID и пароль" }
+        val q = query(uri)
+        val congestion = q["congestion_control"].orEmpty().ifBlank { "cubic" }
+        require(congestion in setOf("cubic", "new_reno", "bbr")) { "Неизвестный congestion_control для TUIC" }
+        val relayMode = q["udp_relay_mode"].orEmpty().ifBlank { "native" }
+        require(relayMode in setOf("native", "quic")) { "Неизвестный udp_relay_mode для TUIC" }
+        val result = baseOutbound("tuic", uri)
+            .put("uuid", uuid)
+            .put("password", password)
+            .put("congestion_control", congestion)
+            .put("udp_relay_mode", relayMode)
+            .put("zero_rtt_handshake", q["zero_rtt_handshake"] in setOf("1", "true") || q["zero_rtt"] in setOf("1", "true"))
+        q["heartbeat"]?.takeIf { it.isNotBlank() }?.let {
+            require(isDuration(it)) { "Некорректный heartbeat для TUIC" }
+            result.put("heartbeat", it)
+        }
+        addTls(result, uri.host, q, true)
+        return result
+    }
+
+    private fun buildAnyTls(uri: URI): JSONObject {
+        val password = decode(uri.rawUserInfo.orEmpty())
+        require(password.isNotBlank()) { "В AnyTLS-ссылке отсутствует пароль" }
+        val q = query(uri)
+        val result = baseOutbound("anytls", uri).put("password", password)
+        q["idle_session_check_interval"]?.takeIf { it.isNotBlank() }?.let {
+            require(isDuration(it)) { "Некорректный idle_session_check_interval для AnyTLS" }
+            result.put("idle_session_check_interval", it)
+        }
+        q["idle_session_timeout"]?.takeIf { it.isNotBlank() }?.let {
+            require(isDuration(it)) { "Некорректный idle_session_timeout для AnyTLS" }
+            result.put("idle_session_timeout", it)
+        }
+        q["min_idle_session"]?.takeIf { it.isNotBlank() }?.let {
+            val count = it.toIntOrNull()
+            require(count != null && count in 0..1000) { "Некорректный min_idle_session для AnyTLS" }
+            result.put("min_idle_session", count)
+        }
+        addTls(result, uri.host, q, true)
+        return result
+    }
+
+    private fun buildHysteria2(uri: URI): JSONObject {
+        val q = query(uri)
+        val password = decode(uri.rawUserInfo.orEmpty())
+        require(password.isNotBlank()) { "В Hysteria2-ссылке отсутствует пароль" }
+        val result = baseOutbound("hysteria2", uri).put("password", password)
+        val obfsType = q["obfs"].orEmpty()
+        val obfsPassword = q["obfs-password"].orEmpty()
+        if (obfsType.isNotBlank()) {
+            require(obfsPassword.isNotBlank()) { "Для obfs указан тип, но отсутствует obfs-password" }
+            result.put("obfs", JSONObject().put("type", obfsType).put("password", obfsPassword))
+        }
+        addTls(result, uri.host, q, true)
+        return result
+    }
+
+    private fun baseOutbound(type: String, uri: URI): JSONObject = JSONObject()
+        .put("type", type)
+        .put("tag", PROXY_TAG)
+        .put("server", uri.host)
+        .put("server_port", uri.port)
+
+    private fun addTls(target: JSONObject, fallbackHost: String, q: Map<String, String>, enabled: Boolean) {
+        if (!enabled) return
+        val tls = JSONObject()
+            .put("enabled", true)
+            .put("server_name", q["sni"].orEmpty().ifBlank { q["serverName"].orEmpty() }.ifBlank { fallbackHost })
+            .put("insecure", false)
+        val alpn = q["alpn"].orEmpty().split(',').map { it.trim() }.filter { it.isNotBlank() }
+        if (alpn.isNotEmpty()) tls.put("alpn", JSONArray(alpn))
+        if (q["allowInsecure"] in setOf("1", "true") || q["allow_insecure"] in setOf("1", "true") || q["insecure"] in setOf("1", "true")) {
+            tls.put("insecure", true)
+        }
+
+        (q["fp"] ?: q["fingerprint"])?.takeIf { it.isNotBlank() }?.let { fingerprint ->
+            tls.put("utls", JSONObject().put("enabled", true).put("fingerprint", fingerprint))
+        }
+        if (q["security"] == "reality") {
+            val publicKey = q["pbk"].orEmpty().ifBlank { q["publicKey"].orEmpty() }
+            val shortId = q["sid"].orEmpty().ifBlank { q["shortId"].orEmpty() }
+            require(publicKey.isNotBlank()) { "Для Reality нужен публичный ключ pbk" }
+            // sing-box accepts an empty short_id; it is a valid Reality value.
+            tls.put("reality", JSONObject().put("enabled", true).put("public_key", publicKey).put("short_id", shortId))
+        }
+        target.put("tls", tls)
+    }
+
+    private fun addTransport(target: JSONObject, rawType: String?, path: String?, host: String?, serviceName: String?) {
+        val type = rawType.orEmpty().lowercase()
+        if (type.isBlank() || type == "tcp" || type == "raw") return
+        val transport = when (type) {
+            "ws" -> JSONObject().put("type", "ws")
+            "grpc" -> JSONObject().put("type", "grpc")
+            "http", "h2" -> JSONObject().put("type", "http")
+            "httpupgrade" -> JSONObject().put("type", "httpupgrade")
+            "quic" -> JSONObject().put("type", "quic")
+            else -> throw IllegalArgumentException("Транспорт $type пока не поддержан конвертером")
+        }
+        path?.takeIf { it.isNotBlank() }?.let { transport.put("path", it) }
+        when (type) {
+            "grpc" -> serviceName?.takeIf { it.isNotBlank() }?.let { transport.put("service_name", it) }
+            "http", "h2" -> host?.takeIf { it.isNotBlank() }?.let { hosts ->
+                transport.put("host", JSONArray(hosts.split(',').map { it.trim() }.filter { it.isNotBlank() }))
+            }
+            "httpupgrade" -> host?.takeIf { it.isNotBlank() }?.let { transport.put("host", it) }
+            "ws" -> host?.takeIf { it.isNotBlank() }?.let { transport.put("headers", JSONObject().put("Host", it)) }
+        }
+        target.put("transport", transport)
+    }
+
+    private fun query(uri: URI): Map<String, String> {
+        val raw = uri.rawQuery ?: return emptyMap()
+        return raw.split('&')
+            .filter { it.isNotBlank() }
+            .associate { item ->
+                val key = decode(item.substringBefore('='))
+                val value = decode(item.substringAfter('=', ""))
+                key to value
+            }
+    }
+
+    private fun decode(value: String): String = try {
+        // A literal '+' is valid in URI user-info; URLDecoder would otherwise turn it into a space.
+        URLDecoder.decode(value.replace("+", "%2B"), StandardCharsets.UTF_8.name())
+    } catch (_: Exception) {
+        value
+    }
+
+    private fun isDuration(value: String): Boolean =
+        value.matches(Regex("(?:[0-9]+(?:\\.[0-9]+)?(?:ns|us|µs|ms|s|m|h))+"))
+
+    private fun decodeBase64(value: String): ByteArray? {
+        if (value.isBlank()) return null
+        val normalized = value.replace('-', '+').replace('_', '/')
+        val padded = normalized + "=".repeat((4 - normalized.length % 4) % 4)
+        return try {
+            Base64.getDecoder().decode(padded)
+        } catch (_: IllegalArgumentException) {
+            try {
+                Base64.getUrlDecoder().decode(value)
+            } catch (_: IllegalArgumentException) {
+                null
+            }
+        }
+    }
+}
