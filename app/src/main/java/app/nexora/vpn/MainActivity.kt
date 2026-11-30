@@ -100,6 +100,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.KeyboardType
@@ -427,6 +428,13 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
     var vpnStatus by remember { mutableStateOf(initialVpnState.state) }
     var vpnMessage by remember { mutableStateOf(initialVpnState.message) }
     var connectedSinceMillis by remember { mutableStateOf(if (initialVpnState.state == TornexVpnService.STATE_TUN_READY) System.currentTimeMillis() else null) }
+    val hostView = LocalView.current
+    val keepScreenOn = snapshot.settings.keepScreenOnWhileConnected && vpnStatus == TornexVpnService.STATE_TUN_READY
+    DisposableEffect(hostView, keepScreenOn) {
+        val previousKeepScreenOn = hostView.keepScreenOn
+        hostView.keepScreenOn = keepScreenOn
+        onDispose { hostView.keepScreenOn = previousKeepScreenOn }
+    }
     var clockMillis by remember { mutableStateOf(System.currentTimeMillis()) }
     var pendingVpnConfigFile by remember { mutableStateOf<String?>(null) }
 
@@ -1313,6 +1321,7 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                             scrollLongNames = snapshot.settings.scrollLongNames,
                             connectionStyle = snapshot.settings.connectionStyle,
                             pinConnectionButton = snapshot.settings.pinConnectionButton,
+                            showMemoryMonitor = snapshot.settings.showMemoryMonitor,
                             onConnect = {
                                 if (vpnStatus == TornexVpnService.STATE_TUN_READY || vpnStatus == TornexVpnService.STATE_STARTING) disconnectVpn()
                                 else connectVpn()

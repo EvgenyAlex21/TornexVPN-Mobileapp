@@ -193,6 +193,8 @@ object SnapshotDelta {
         connectionStyle = if (edited.connectionStyle != base.connectionStyle) edited.connectionStyle else latest.connectionStyle,
         pinConnectionButton = if (edited.pinConnectionButton != base.pinConnectionButton) edited.pinConnectionButton else latest.pinConnectionButton,
         hapticsEnabled = if (edited.hapticsEnabled != base.hapticsEnabled) edited.hapticsEnabled else latest.hapticsEnabled,
+        showMemoryMonitor = if (edited.showMemoryMonitor != base.showMemoryMonitor) edited.showMemoryMonitor else latest.showMemoryMonitor,
+        keepScreenOnWhileConnected = if (edited.keepScreenOnWhileConnected != base.keepScreenOnWhileConnected) edited.keepScreenOnWhileConnected else latest.keepScreenOnWhileConnected,
         logRetentionHours = if (edited.logRetentionHours != base.logRetentionHours) edited.logRetentionHours else latest.logRetentionHours
     )
 }

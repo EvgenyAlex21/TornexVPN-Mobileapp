@@ -177,6 +177,10 @@ data class AppSettings(
     val connectionStyle: String = "classic",
     val pinConnectionButton: Boolean = true,
     val hapticsEnabled: Boolean = true,
+    /** Show Android process PSS memory usage on the home screen (not a hard libbox memory cap). */
+    val showMemoryMonitor: Boolean = false,
+    /** Keep the screen on while VPN is connected and Tornex is in the foreground. */
+    val keepScreenOnWhileConnected: Boolean = false,
     /** 0 = keep all entries; otherwise prune app journal entries older than this many hours. */
     val logRetentionHours: Int = 168
 )

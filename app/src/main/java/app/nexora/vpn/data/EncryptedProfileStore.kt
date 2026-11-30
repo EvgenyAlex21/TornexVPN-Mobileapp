@@ -425,6 +425,8 @@ class EncryptedProfileStore(private val directory: File) {
             put("connectionStyle", snapshot.settings.connectionStyle)
             put("pinConnectionButton", snapshot.settings.pinConnectionButton)
             put("hapticsEnabled", snapshot.settings.hapticsEnabled)
+            put("showMemoryMonitor", snapshot.settings.showMemoryMonitor)
+            put("keepScreenOnWhileConnected", snapshot.settings.keepScreenOnWhileConnected)
             put("logRetentionHours", snapshot.settings.logRetentionHours)
             put("routeRules", JSONArray().apply {
                 snapshot.settings.routeRules.forEach { rule ->
@@ -631,6 +633,8 @@ class EncryptedProfileStore(private val directory: File) {
             connectionStyle = settingsJson.optString("connectionStyle", "classic").takeIf { it in setOf("classic", "compact") } ?: "classic",
             pinConnectionButton = settingsJson.optBoolean("pinConnectionButton", true),
             hapticsEnabled = settingsJson.optBoolean("hapticsEnabled", true),
+            showMemoryMonitor = settingsJson.optBoolean("showMemoryMonitor", false),
+            keepScreenOnWhileConnected = settingsJson.optBoolean("keepScreenOnWhileConnected", false),
             logRetentionHours = settingsJson.optInt("logRetentionHours", 168).takeIf { it in setOf(0, 1, 6, 24, 168) } ?: 168,
             routeRules = (settingsJson.optJSONArray("routeRules") ?: JSONArray()).let { array ->
                 (0 until minOf(array.length(), 100)).mapNotNull { i ->

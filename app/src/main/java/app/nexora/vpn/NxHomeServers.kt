@@ -47,9 +47,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,6 +64,8 @@ import app.tornex.vpn.data.AppSnapshot
 import app.tornex.vpn.data.NodeProfile
 import app.tornex.vpn.data.SubscriptionProfile
 import app.tornex.vpn.platform.TornexVpnService
+import android.os.Debug
+import kotlinx.coroutines.delay
 
 private fun protocolColor(protocol: String): Color = when (protocol.uppercase()) {
     "VLESS" -> Nx.Violet
@@ -102,6 +105,7 @@ internal fun HomeScreen(
     scrollLongNames: Boolean,
     connectionStyle: String = "classic",
     pinConnectionButton: Boolean = true,
+    showMemoryMonitor: Boolean = false,
     onConnect: () -> Unit,
     onExportSelected: () -> Unit
 ) {
@@ -192,6 +196,9 @@ internal fun HomeScreen(
                 TrafficTile("Отдача", Icons.Default.ArrowUpward, Nx.Violet, formatRateOrDash(traffic, connected, false), traffic.takeIf { connected && it.available }?.let { formatBytes(it.sentBytes) }, Modifier.weight(1f))
             }
         }
+        if (showMemoryMonitor) {
+            item { MemoryMonitorCard() }
+        }
         item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 StatTile("Серверы", snapshot.nodes.size.toString(), Modifier.weight(1f))
@@ -224,6 +231,28 @@ internal fun HomeScreen(
                 icon = Icons.Default.Lock,
                 modifier = Modifier.fillMaxWidth()
             )
+        }
+    }
+}
+
+@Composable
+private fun MemoryMonitorCard() {
+    var pssMegabytes by remember { mutableStateOf<Long?>(null) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            val memoryInfo = Debug.MemoryInfo()
+            Debug.getMemoryInfo(memoryInfo)
+            pssMegabytes = (memoryInfo.totalPss.coerceAtLeast(0) / 1024L)
+            delay(5_000L)
+        }
+    }
+    NxCard {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Column {
+                Text("Память приложения", color = Nx.Text, fontWeight = FontWeight.SemiBold)
+                Text("Android PSS · обновление каждые 5 секунд", color = Nx.Muted, fontSize = 10.sp)
+            }
+            Text(pssMegabytes?.let { "$it МБ" } ?: "—", color = Nx.Cyan, fontWeight = FontWeight.Bold, fontSize = 18.sp)
         }
     }
 }

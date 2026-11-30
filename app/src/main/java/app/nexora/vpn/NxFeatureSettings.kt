@@ -373,11 +373,15 @@ internal fun TrafficSettingsPage(settings: AppSettings, onSettingsChange: (AppSe
             Text("Отдельный локальный DNS-порт из старых клиентов (например, 10853) не нужен при TUN DNS hijack sing-box: DNS перехватывается ядром внутри TUN, а не через локальный UDP listener приложения.", color = Nx.Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
         }
         NxCard {
+            Text("Локальная сеть", color = Nx.Text, fontWeight = FontWeight.SemiBold)
+            NxSwitchRow("Направлять LAN через VPN", "Если выключено, частные локальные сети обходят туннель напрямую. Если включено, LAN-адреса тоже направляются согласно правилам sing-box и могут быть недоступны, если удалённая сторона не имеет маршрута к ним.", !settings.bypassLan, { onSettingsChange(settings.copy(bypassLan = !it)) })
+        }
+        NxCard {
             Text("Локальные SOCKS5 / HTTP прокси", color = Nx.Text, fontWeight = FontWeight.SemiBold)
-            Text("Поднимаются только пока запущен VPN-сервис. По умолчанию слушают 127.0.0.1; LAN требует авторизации.", color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
+            Text("Режим TUN + Proxy: отдельные SOCKS5 и HTTP входы запускаются вместе с VPN-сервисом. Для устройств в той же Wi-Fi/хотспот-сети можно разрешить LAN-доступ; он требует пароль и открывает порт на сетевых интерфейсах.", color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
             NxSwitchRow("Включить локальные прокси", "Отдельный SOCKS5 inbound и отдельный HTTP inbound внутри sing-box.", settings.localProxyEnabled, { onSettingsChange(settings.copy(localProxyEnabled = it, localProxyAllowLan = if (it) settings.localProxyAllowLan else false)) })
-            NxSwitchRow("Разрешить доступ из LAN", "Открывает слушатели на всех сетевых интерфейсах. Включение автоматически требует пароль.", settings.localProxyAllowLan, { onSettingsChange(settings.copy(localProxyEnabled = true, localProxyAllowLan = it, localProxyAuthEnabled = true)) })
-            NxSwitchRow("Авторизация SOCKS5/HTTP", "При выключении доступ возможен только с локального устройства; для LAN авторизация обязательна.", settings.localProxyAuthEnabled, { onSettingsChange(settings.copy(localProxyAuthEnabled = it, localProxyAllowLan = if (it) settings.localProxyAllowLan else false)) })
+            NxSwitchRow("Разрешить доступ через Wi-Fi / хотспот", "Открывает слушатели на всех сетевых интерфейсах, включая локальную сеть и хотспот. Включение автоматически требует пароль; не включайте в недоверенной сети.", settings.localProxyAllowLan, { onSettingsChange(settings.copy(localProxyEnabled = true, localProxyAllowLan = it, localProxyAuthEnabled = true)) })
+            NxSwitchRow("Авторизация SOCKS5 и HTTP", "Используются общие логин и пароль для обоих локальных прокси. Для доступа через Wi-Fi/хотспот авторизация обязательна.", settings.localProxyAuthEnabled, { onSettingsChange(settings.copy(localProxyAuthEnabled = it, localProxyAllowLan = if (it) settings.localProxyAllowLan else false)) })
             OutlinedTextField(socksPortText, { socksPortText = it.filter(Char::isDigit).take(5); proxyError = null }, Modifier.fillMaxWidth(), label = { Text("SOCKS5 порт") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, colors = nxFieldColors())
             OutlinedTextField(httpPortText, { httpPortText = it.filter(Char::isDigit).take(5); proxyError = null }, Modifier.fillMaxWidth(), label = { Text("HTTP порт") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, colors = nxFieldColors())
             OutlinedTextField(proxyUserText, { proxyUserText = it.filterNot(Char::isWhitespace).take(64); proxyError = null }, Modifier.fillMaxWidth(), label = { Text("Логин") }, singleLine = true, colors = nxFieldColors())
@@ -530,6 +534,8 @@ internal fun AppPreferencesPage(settings: AppSettings, onSettingsChange: (AppSet
             }
             NxSwitchRow("Закрепить кнопку подключения", "В классическом режиме кнопка подключения остаётся закреплённой при прокрутке главного экрана.", settings.pinConnectionButton, { onSettingsChange(settings.copy(pinConnectionButton = it)) })
             NxSwitchRow("Виброотклик", "Короткая тактильная обратная связь на основных кнопках и переключателях Tornex.", settings.hapticsEnabled, { onSettingsChange(settings.copy(hapticsEnabled = it)) })
+            NxSwitchRow("Держать экран включённым при подключении", "Не выключать экран, пока VPN подключён и Tornex открыта на переднем плане. Android всё равно может выключить экран после ухода приложения в фон.", settings.keepScreenOnWhileConnected, { onSettingsChange(settings.copy(keepScreenOnWhileConnected = it)) })
+            NxSwitchRow("Мониторинг памяти", "Показывать на главном экране PSS-память процесса Tornex. Это наблюдение, а не жёсткий лимит памяти sing-box.", settings.showMemoryMonitor, { onSettingsChange(settings.copy(showMemoryMonitor = it)) })
             Text("Язык интерфейса: русский. Другие переводы пока отсутствуют — переключатель не показывается, чтобы не имитировать локализацию.", color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
         }
         NxCard {
