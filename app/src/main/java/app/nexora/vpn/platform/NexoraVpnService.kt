@@ -5,9 +5,11 @@ import android.app.NotificationManager
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.VpnService
+import android.net.TrafficStats
 import android.os.Build
 import android.os.IBinder
 import android.os.Process
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -16,6 +18,7 @@ import app.tornex.vpn.connection.ConnectionStateMachine
 import app.tornex.vpn.connection.ReconnectPolicy
 import app.tornex.vpn.data.EncryptedProfileStore
 import app.tornex.vpn.engine.LibboxCommandRuntime
+import app.tornex.vpn.engine.LibboxTrafficStats
 import app.tornex.vpn.engine.config.SingBoxConfigBuilder
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -35,6 +38,10 @@ class TornexVpnService : VpnService() {
     private val reconnectScheduler: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { runnable ->
         Thread(runnable, "Tornex-VPN-Reconnect").apply { isDaemon = true }
     }
+    private val trafficScheduler: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { runnable ->
+        Thread(runnable, "Tornex-VPN-Traffic").apply { isDaemon = true }
+    }
+    private val trafficLock = Any()
     private val startInProgress = AtomicBoolean(false)
     private val connectionLifecycle = ConnectionStateMachine()
 
@@ -47,6 +54,13 @@ class TornexVpnService : VpnService() {
     @Volatile private var userRequestedStop = false
     @Volatile private var retriesScheduled = 0
     @Volatile private var reconnectFuture: ScheduledFuture<*>? = null
+    @Volatile private var trafficFuture: ScheduledFuture<*>? = null
+    @Volatile private var nativeTrafficAvailable = false
+    private var previousRxBytes = TrafficStats.UNSUPPORTED.toLong()
+    private var previousTxBytes = TrafficStats.UNSUPPORTED.toLong()
+    private var previousTrafficSampleAt = 0L
+    private var sessionRxBytes = 0L
+    private var sessionTxBytes = 0L
 
     override fun onBind(intent: Intent?): IBinder? =
         if (intent?.action == SERVICE_INTERFACE) super.onBind(intent) else null
@@ -184,7 +198,9 @@ class TornexVpnService : VpnService() {
                                 .onFailure { handleStartFailure(it, attemptId) }
                         }
                     }
-                }
+                },
+                onTraffic = ::handleNativeTrafficStats,
+                onLatency = ::handleNativeLatency
             )
             runtime = instance
             instance.start(config)
@@ -199,6 +215,7 @@ class TornexVpnService : VpnService() {
                     }
                     retriesScheduled = 0
                     sendState(STATE_TUN_READY, "Системный TUN создан; авторизация на сервере и передача трафика ещё не подтверждены")
+                    startTrafficMonitor()
                     updateNotification("Tornex: системный TUN создан")
                     return
                 }
@@ -224,6 +241,7 @@ class TornexVpnService : VpnService() {
         runCatching { current?.close() }
             .onFailure { Log.w(TAG, "Error closing failed libbox runtime (${it.javaClass.simpleName})") }
         lastConfig = null
+        stopTrafficMonitor()
         VpnConfigFile.delete(this, null)
         sendState(STATE_FAILED, message)
         scheduleReconnectOrStop(message)
@@ -240,6 +258,7 @@ class TornexVpnService : VpnService() {
             .onFailure { Log.w(TAG, "Error closing stopped libbox runtime (${it.javaClass.simpleName})") }
         if (stopAttemptId != null) connectionLifecycle.onNativeStopped(stopAttemptId)
         lastConfig = null
+        stopTrafficMonitor()
         sendState(STATE_FAILED, "VPN-ядро неожиданно остановилось")
         scheduleReconnectOrStop("VPN-ядро неожиданно остановилось")
     }
@@ -370,6 +389,7 @@ class TornexVpnService : VpnService() {
         runCatching { current?.close() }.onFailure { Log.w(TAG, "Error while closing libbox (${it.javaClass.simpleName})") }
         if (stopAttemptId != null) connectionLifecycle.onNativeStopped(stopAttemptId)
         lastConfig = null
+        stopTrafficMonitor()
         VpnConfigFile.delete(this, null)
         if (state == STATE_DISCONNECTED) cancelPendingReconnect(clearSavedConfig = true)
         sendState(state, message)
@@ -379,6 +399,117 @@ class TornexVpnService : VpnService() {
         }
     }
 
+    /**
+     * Samples Android's per-UID byte counters once per second while TUN is ready.
+     * This is a useful live estimate, not a pure tunnel counter: app control traffic may be included.
+     */
+    private fun startTrafficMonitor() {
+        stopTrafficMonitor()
+        nativeTrafficAvailable = false
+        synchronized(trafficLock) {
+            sessionRxBytes = 0L
+            sessionTxBytes = 0L
+            previousRxBytes = TrafficStats.getUidRxBytes(Process.myUid())
+            previousTxBytes = TrafficStats.getUidTxBytes(Process.myUid())
+            previousTrafficSampleAt = SystemClock.elapsedRealtime()
+        }
+        publishTraffic(available = previousRxBytes >= 0L && previousTxBytes >= 0L, rxBps = 0L, txBps = 0L)
+        trafficFuture = trafficScheduler.scheduleAtFixedRate(
+            { sampleTrafficCounters() },
+            1L,
+            1L,
+            TimeUnit.SECONDS
+        )
+    }
+
+    private fun sampleTrafficCounters() {
+        if (nativeTrafficAvailable) return
+        val rxNow = TrafficStats.getUidRxBytes(Process.myUid())
+        val txNow = TrafficStats.getUidTxBytes(Process.myUid())
+        if (rxNow < 0L || txNow < 0L) {
+            publishTraffic(available = false, rxBps = 0L, txBps = 0L)
+            return
+        }
+        var rxRate = 0L
+        var txRate = 0L
+        synchronized(trafficLock) {
+            val now = SystemClock.elapsedRealtime()
+            val elapsed = (now - previousTrafficSampleAt).coerceAtLeast(1L)
+            val rxDelta = if (previousRxBytes >= 0L && rxNow >= previousRxBytes) rxNow - previousRxBytes else 0L
+            val txDelta = if (previousTxBytes >= 0L && txNow >= previousTxBytes) txNow - previousTxBytes else 0L
+            sessionRxBytes = saturatingAdd(sessionRxBytes, rxDelta)
+            sessionTxBytes = saturatingAdd(sessionTxBytes, txDelta)
+            rxRate = rxDelta * 1000L / elapsed
+            txRate = txDelta * 1000L / elapsed
+            previousRxBytes = rxNow
+            previousTxBytes = txNow
+            previousTrafficSampleAt = now
+        }
+        publishTraffic(available = true, rxBps = rxRate, txBps = txRate, source = SOURCE_UID_ESTIMATE)
+    }
+
+    private fun handleNativeLatency(latencyMillis: Long?) {
+        sendBroadcast(
+            Intent(ACTION_LATENCY)
+                .setPackage(packageName)
+                .putExtra(EXTRA_LATENCY_MS, latencyMillis?.takeIf { it >= 0L } ?: -1L)
+        )
+    }
+
+    private fun handleNativeTrafficStats(stats: LibboxTrafficStats?) {
+        if (stats == null || !stats.available) {
+            nativeTrafficAvailable = false
+            return
+        }
+        nativeTrafficAvailable = true
+        sendBroadcast(
+            Intent(ACTION_TRAFFIC)
+                .setPackage(packageName)
+                .putExtra(EXTRA_TRAFFIC_AVAILABLE, true)
+                .putExtra(EXTRA_RX_BYTES, stats.downloadTotalBytes.coerceAtLeast(0L))
+                .putExtra(EXTRA_TX_BYTES, stats.uploadTotalBytes.coerceAtLeast(0L))
+                .putExtra(EXTRA_RX_BPS, stats.downloadBytesPerSecond.coerceAtLeast(0L))
+                .putExtra(EXTRA_TX_BPS, stats.uploadBytesPerSecond.coerceAtLeast(0L))
+                .putExtra(EXTRA_TRAFFIC_SOURCE, SOURCE_LIBBOX)
+        )
+    }
+
+    private fun publishTraffic(available: Boolean, rxBps: Long, txBps: Long, source: String = SOURCE_UID_ESTIMATE) {
+        val rx: Long
+        val tx: Long
+        synchronized(trafficLock) {
+            rx = sessionRxBytes
+            tx = sessionTxBytes
+        }
+        sendBroadcast(
+            Intent(ACTION_TRAFFIC)
+                .setPackage(packageName)
+                .putExtra(EXTRA_TRAFFIC_AVAILABLE, available)
+                .putExtra(EXTRA_RX_BYTES, rx)
+                .putExtra(EXTRA_TX_BYTES, tx)
+                .putExtra(EXTRA_RX_BPS, rxBps)
+                .putExtra(EXTRA_TX_BPS, txBps)
+                .putExtra(EXTRA_TRAFFIC_SOURCE, if (available) source else SOURCE_NONE)
+        )
+    }
+
+    private fun stopTrafficMonitor() {
+        nativeTrafficAvailable = false
+        synchronized(trafficLock) {
+            trafficFuture?.cancel(false)
+            trafficFuture = null
+            previousRxBytes = TrafficStats.UNSUPPORTED.toLong()
+            previousTxBytes = TrafficStats.UNSUPPORTED.toLong()
+            previousTrafficSampleAt = 0L
+            sessionRxBytes = 0L
+            sessionTxBytes = 0L
+        }
+        if (!trafficScheduler.isShutdown) publishTraffic(available = false, rxBps = 0L, txBps = 0L)
+    }
+
+    private fun saturatingAdd(left: Long, right: Long): Long =
+        if (Long.MAX_VALUE - left < right) Long.MAX_VALUE else left + right
+
     private fun reportFailure(error: Exception) {
         Log.e(TAG, "VPN service could not start (${error.javaClass.simpleName})")
         sendState(STATE_FAILED, safeUserError(error))
@@ -386,11 +517,23 @@ class TornexVpnService : VpnService() {
 
     private fun safeUserError(error: Throwable): String {
         val name = error.javaClass.simpleName
+        val messages = generateSequence(error) { it.cause }
+            .take(8)
+            .mapNotNull { it.message?.take(512) }
+            .joinToString(" ")
+        val deviceLimit = listOf(
+            "device limit", "too many devices", "maximum devices", "max devices", "concurrent device",
+            "simultaneous connections", "maximum number of connections", "too many concurrent connections",
+            "concurrent connections limit", "session limit", "device quota", "limit of devices", "device count",
+            "устройств достигнут", "лимит устройств", "максимальное количество устройств", "превышено количество устройств",
+            "слишком много устройств", "лимит сеансов", "лимит сессий", "одновременных подключений"
+        ).any { messages.contains(it, ignoreCase = true) }
         return when {
+            deviceLimit -> "Провайдер отклонил подключение: достигнут лимит одновременных устройств или сеансов. Отключите одно из устройств в кабинете провайдера либо обратитесь в его поддержку."
             error is ClassNotFoundException || error is LinkageError || name.contains("UnsatisfiedLink") || name.contains("NoClassDef") ->
                 "Не удалось загрузить libbox для этой сборки Android"
-            error.message?.contains("разрешение", true) == true -> "Android не предоставил разрешение VPN"
-            error.message?.contains("TUN", true) == true -> "Не удалось создать системный VPN-туннель"
+            messages.contains("разрешение", true) -> "Android не предоставил разрешение VPN"
+            messages.contains("TUN", true) -> "Не удалось создать системный VPN-туннель"
             error is UnsupportedOperationException -> "Конфигурация использует неподдерживаемую функцию Android"
             else -> "Не удалось запустить VPN. Проверьте конфигурацию и доступность сервера"
         }
@@ -466,7 +609,9 @@ class TornexVpnService : VpnService() {
             if (stopAttemptId != null) connectionLifecycle.onNativeStopped(stopAttemptId)
             sendState(STATE_DISCONNECTED, "VPN-служба остановлена Android")
         }
+        stopTrafficMonitor()
         reconnectScheduler.shutdownNow()
+        trafficScheduler.shutdownNow()
         worker.shutdownNow()
         super.onDestroy()
     }
@@ -475,11 +620,23 @@ class TornexVpnService : VpnService() {
         const val ACTION_START = "app.tornex.vpn.action.START"
         const val ACTION_STOP = "app.tornex.vpn.action.STOP"
         const val ACTION_STATUS = "app.tornex.vpn.action.STATUS"
+        const val ACTION_TRAFFIC = "app.tornex.vpn.action.TRAFFIC"
+        const val ACTION_LATENCY = "app.tornex.vpn.action.LATENCY"
         const val ACTION_SET_AUTO_RECONNECT = "app.tornex.vpn.action.SET_AUTO_RECONNECT"
         const val EXTRA_CONFIG_FILE = "config_file"
         const val EXTRA_AUTO_RECONNECT = "auto_reconnect"
         const val EXTRA_STATE = "state"
         const val EXTRA_MESSAGE = "message"
+        const val EXTRA_TRAFFIC_AVAILABLE = "traffic_available"
+        const val EXTRA_RX_BYTES = "rx_bytes"
+        const val EXTRA_TX_BYTES = "tx_bytes"
+        const val EXTRA_RX_BPS = "rx_bytes_per_second"
+        const val EXTRA_TX_BPS = "tx_bytes_per_second"
+        const val EXTRA_TRAFFIC_SOURCE = "traffic_source"
+        const val EXTRA_LATENCY_MS = "latency_ms"
+        const val SOURCE_LIBBOX = "libbox"
+        const val SOURCE_UID_ESTIMATE = "uid_estimate"
+        const val SOURCE_NONE = "none"
         const val STATE_DISCONNECTED = "DISCONNECTED"
         const val STATE_STARTING = "STARTING"
         const val STATE_TUN_READY = VpnRuntimeStatus.TUN_READY

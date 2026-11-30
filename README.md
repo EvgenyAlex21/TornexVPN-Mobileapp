@@ -1,8 +1,8 @@
-# Tornex VPN — Android project (source project 0.20.0)
+# Tornex VPN — Android project (source project 0.22.0)
 
 Tornex is an original Android client project inspired by the common workflows of HAPP, v2rayTun and INCY: profile import, subscription management, server selection, routing settings and privacy-first local storage. It does not reuse their names, branding or proprietary assets.
 
-> **Important status notice:** this archive is an Android Studio source-project prototype, not a finished production VPN. It now contains source implementations for the libbox `CommandServer` lifecycle, Android `PlatformInterface` callbacks, TUN creation, socket protection, physical-network tracking and local DNS lookup. However, the actual libbox AAR has not been resolved or compiled in this environment and the adapter has not been exercised on an Android device. The project is **not yet verified to pass traffic or protect privacy**. The UI reports “TUN СОЗДАН” only after the native callback has established a TUN descriptor; this does not prove that the remote server handshake or end-to-end traffic works.
+> **Important status notice (30 November 2026):** this archive is an Android Studio source project, not a verified production VPN or APK. It now includes source for subscription quota/expiry headers, native sing-box status and URL-test callbacks, conservative Xray JSON conversion and sing-box JSON import. However, the Gradle wrapper could not download Gradle in this environment because external DNS/network access failed; the pinned libbox AAR is resolved at build time and is not embedded in this ZIP. No Android compilation, unit-test run or device test is claimed. The project is **not yet verified to pass traffic or protect privacy**. “TUN СОЗДАН” confirms only that Android created a TUN descriptor, not that the remote server authenticated or packets flow end to end.
 
 ## Included now
 
@@ -12,12 +12,12 @@ Tornex is an original Android client project inspired by the common workflows of
 
 - Kotlin + Jetpack Compose application with a custom dark interface and four sections: Home, Servers, Routing and Settings.
 - Import of VLESS, VMess, Trojan, Shadowsocks, SOCKS5, Hysteria2, TUIC and AnyTLS share links, plus standard WireGuard `.conf` files (multiple peers, AllowedIPs, keepalive, preshared key and Reserved bytes).
-- Import of multiline subscriptions containing supported share links; basic Xray/sing-box JSON profile storage.
+- Import of multiline subscriptions containing supported share links; conservative Xray JSON subset conversion (VLESS/VMess/Trojan/Shadowsocks/SOCKS with supported transports/TLS/Reality/routing), and full sing-box JSON preservation within the parser limits. Unsupported Xray fields and route semantics are rejected rather than silently discarded. Single sing-box outbound JSON is wrapped with an Android TUN; an inbounds-only JSON is rejected.
 - Share-link to sing-box JSON conversion for VLESS (including TLS/Reality + WS/gRPC/HTTP), VMess, Trojan, Shadowsocks, SOCKS5, Hysteria2, TUIC and AnyTLS; WireGuard `.conf` files are converted to the current sing-box WireGuard endpoint schema.
 - Export of the selected profile as a sing-box JSON file through Android's Storage Access Framework. Exported JSON contains credentials in plaintext; the export action is user-initiated and the file must be stored securely.
-- HTTPS subscription fetch with TLS validation, redirect limits, connection/read timeouts and a 1.5 MB response cap. HTTP subscription URLs and redirects to HTTP are rejected.
+- HTTPS subscription fetch with TLS validation, redirect limits, connection/read timeouts and a 1.5 MB response cap. HTTP subscription URLs and redirects to HTTP are rejected. The `subscription-userinfo` upload/download/total/expire and `profile-web-page-url` headers are parsed and stored in the encrypted vault; absent headers do not erase previously known metadata.
 - Server list, search, favourites and selected profile; individual nodes can be removed with confirmation.
-- On-demand endpoint preflight: DNS resolution plus a short TCP connect check for TCP-based protocols. Hysteria2, TUIC and WireGuard only receive a DNS result because a normal TCP socket cannot validate their UDP endpoint. The probe does not authenticate, send VPN credentials or claim that a tunnel works.
+- On-demand endpoint preflight: DNS resolution plus a short TCP connect check for TCP-based protocols. Hysteria2, TUIC and WireGuard only receive a DNS result because a normal TCP socket cannot validate their UDP endpoint. When connected, supported generated proxy configs use a sing-box `urltest` group for an HTTPS reachability RTT via the proxy; this is not ICMP ping, does not prove general Internet availability and is not available for every imported selector/WireGuard configuration.
 - Manual HTTPS subscription refresh from Settings; matching nodes retain their IDs/favourites, the selected node is preserved when it still exists, and a subscription can be removed together with its imported nodes.
 - Local vault encrypted with AES-256-GCM. The key is generated and retained by Android Keystore; ciphertext is stored in `noBackupFilesDir` and Android backup is disabled.
 - Portable encrypted backup and restore for nodes, subscriptions and settings. The `.nxb` container uses PBKDF2-HMAC-SHA256 (310,000 iterations) to derive an AES-256-GCM key, random 16-byte salt, random 12-byte IV and an authenticated header. The passphrase is never stored; restore validates authentication and the complete snapshot before replacing the local vault.
@@ -26,8 +26,8 @@ Tornex is an original Android client project inspired by the common workflows of
 - Routing preferences for all apps / selected apps only / selected apps excluded. Generated TUN inbounds now carry Android `include_package` / `exclude_package` filters (not only route rules), with an empty include-only selection rejected to avoid accidentally capturing all apps.
 - Direct and Reject domain rules, IDN normalization, wildcard suffix handling and bounded lists; domain rules are preceded by sing-box `sniff` so SNI / HTTP Host can be available for matching; private/LAN bypass configuration.
 - Cloudflare, Google and Quad9 DNS-over-HTTPS presets for generated share-link and WireGuard configs where app DNS is used.
-- Imported sing-box JSON with a TUN inbound receives Tornex package and domain policies while retaining the user's existing route rules after generated rules.
-- Settings saved in AES-GCM vault schema v3 with backward read support for schema v1 and v2; automatic subscription refresh defaults to off for migrated vaults.
+- Imported sing-box JSON receives Tornex package and domain policies while retaining existing route rules after generated rules. A TUN inbound is added at import when absent; one selected plain proxy outbound gets a URL-test group around it where safe.
+- Settings and subscription metadata are saved in AES-GCM vault schema v4 with backward read support for schemas v1–v3; automatic subscription refresh defaults to off for migrated vaults.
 - Gradle pins `com.github.singbox-android:libbox:1.14.4` per the requested integration target. As of 2026-11-29, upstream Releases labels 1.14.6 as latest, but raw build.gradle at both the 1.14.4 and 1.14.6 tags declares version 1.14.4. The selected AAR still needs to be resolved, hashed and checked against its ABI set and generated source before release.
 - Added reflected `LibboxRuntimeInitializer`, `LibboxConfigValidator` and `LibboxCommandRuntime`. The service creates a `CommandServer`, starts it and passes the selected sing-box JSON to `startOrReloadService`.
 - Added `AndroidLibboxPlatform`: Android `VpnService.Builder.establish()` TUN creation with addresses/routes/DNS/app filters, socket protection through `VpnService.protect()`, connection-owner lookup, interface enumeration, network change callbacks, physical underlying-network binding and asynchronous platform DNS lookups with cancellation.
@@ -36,12 +36,25 @@ Tornex is an original Android client project inspired by the common workflows of
 
 ## Not yet verified / not implemented
 
+- Live traffic counters prefer sing-box `CommandClient` status (`Uplink`, `Downlink`, cumulative totals). Where the native status stream is unavailable, the UI labels Android per-UID byte counts as an **estimate**; those counts may include app control traffic and do not reliably represent all traffic captured by TUN. Native status reflection/API compatibility is not verified against the AAR in this environment.
+- The displayed connected latency is sing-box URL-test RTT for `https://www.gstatic.com/generate_204` through the selected proxy group, not ICMP echo ping. It may be unavailable for WireGuard endpoints, selectors or imported configs without the generated group.
+- Device-limit bypass, device-ID/HWID spoofing, session masking and hiding simultaneous connections are intentionally not implemented. When an upstream/provider error text clearly indicates a device/session cap, the app displays a corrective explanation; provider-side enforcement remains authoritative.
 - The Android bridge and runtime are **source implementations only** at this checkpoint. The AAR resolution, generated gomobile class names, JNI calls, `CommandServer` startup, TUN callback and packet flow still require a successful Gradle build and Android-device validation. Do not treat this source code as a proven working VPN.
 - The runtime state `TUN_READY` means that the native engine created a TUN file descriptor; the visible status is “TUN СОЗДАН”. It does not confirm successful authentication/handshake with the remote VPN server or verified Internet traffic.
 - Android neighbor-table monitoring is unsupported; shell, platform bridge, Tailscale and system HTTP proxy control are unavailable. Wi-Fi SSID/BSSID reporting is intentionally not requested because it requires additional privacy-sensitive permissions.
 - AmneziaWG, MTProto and other protocols not listed in the supported import parser are not included. Imported profile support does not by itself guarantee the selected upstream core build supports every transport combination.
 - QR scanning and per-profile QR PNG export are implemented in source (1,800-byte payload limit); device-level behavior is unverified. Scanning needs compatible Google Play services; larger configs use JSON export.
-- Verified IPv6/DNS leak prevention, verified Android Lockdown operation, auto-reconnect runtime validation, speed tests and real traffic counters remain outstanding. Endpoint preflight is only a DNS/TCP reachability check, not a tunnel latency or speed test.
+- Verified IPv6/DNS leak prevention, verified Android Lockdown operation, auto-reconnect runtime validation, accurate end-to-end tunnel speed measurement and device QA remain outstanding. UID fallback traffic values are estimates, not authoritative tunnel counters.
+
+## Iteration 0.22.0 — subscription metadata, traffic telemetry and JSON import
+
+- Parsed common `subscription-userinfo` upload/download/total/expire and `profile-web-page-url` HTTPS headers and persisted these details in encrypted vault schema v4, retaining previous values when the provider omits headers on a refresh.
+- Added live traffic sampling through sing-box `CommandClient` status callbacks. Per-UID Android counters are a clearly labelled fallback estimate, not a complete tunnel-byte counter.
+- Added sing-box URL-test latency group for generated share-link profiles and supported plain JSON outbounds. UI identifies it as HTTPS RTT via VPN, not ICMP ping.
+- Added a conservative Xray JSON converter for common VLESS/VMess/Trojan/Shadowsocks/SOCKS outbounds, selected transports, TLS/Reality and a bounded routing subset. Unsupported parameters, balancers, geo-database-dependent rules, local inbounds and unsupported semantics fail with explicit errors.
+- Expanded sing-box JSON import to accept a single outbound or full `outbounds` profile, add a default Android TUN inbound when missing, and reject unusable inbound-only JSON.
+- Added provider device/session-limit error messaging. Device identity spoofing or provider limit evasion remains intentionally out of scope.
+- Updated source version to 0.22.0 / versionCode 22. Gradle/JUnit and device tests could not run in this environment because the Gradle distribution/dependencies could not be resolved over the network. No APK is included.
 
 ## Iteration 0.17.0 — DNS and route fail-closed hardening
 
@@ -184,7 +197,7 @@ The Routing screen now lets the user choose all-app, include-selected or exclude
 
 At this earlier checkpoint the project declared the Android `VpnService` entry point and a platform-independent connection state machine. The later 0.12.0+ iterations added a source-level libbox platform adapter and `CommandServer` lifecycle. This historical checkpoint is not a description of the current service implementation.
 
-The 0.20.0 source project still cannot be used to claim verified protection of device traffic until the libbox bridge is built against the resolved AAR and tested end-to-end on physical Android devices. Source paths exist for TUN creation, socket protection, DNS behavior and routing, but their operation remains unverified.
+The 0.22.0 source project still cannot be used to claim verified protection of device traffic until the libbox bridge is built against the resolved AAR and tested end-to-end on physical Android devices. Source paths exist for TUN creation, socket protection, DNS behavior and routing, but their operation remains unverified.
 
 See [`RELEASE_READINESS.md`](RELEASE_READINESS.md) for the weighted estimate, outstanding release gates and current blockers. The present weighted engineering estimate is documented in `RELEASE_READINESS.md`; it excludes compilation and testing from the readiness percentage and is not a guarantee or test metric.
 

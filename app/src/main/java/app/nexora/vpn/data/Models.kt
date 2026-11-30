@@ -14,12 +14,23 @@ data class NodeProfile(
     val addedAt: Long = System.currentTimeMillis()
 )
 
+data class SubscriptionUsage(
+    val uploadBytes: Long? = null,
+    val downloadBytes: Long? = null,
+    val totalBytes: Long? = null,
+    /** Unix epoch seconds, as sent by common subscription providers. */
+    val expiresAtEpochSeconds: Long? = null,
+    val fetchedAtMillis: Long = System.currentTimeMillis()
+)
+
 data class SubscriptionProfile(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
     val url: String,
     val updatedAt: Long = System.currentTimeMillis(),
-    val nodeIds: List<String> = emptyList()
+    val nodeIds: List<String> = emptyList(),
+    val usage: SubscriptionUsage? = null,
+    val webPageUrl: String? = null
 )
 
 data class AppSettings(

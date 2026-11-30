@@ -198,11 +198,11 @@ PersistentKeepalive = 25
         assertTrue(tun.getBoolean("auto_route"))
         assertEquals("hijack", tun.getString("dns_mode"))
         val route = config.getJSONObject("route")
-        assertEquals("proxy", route.getString("final"))
+        assertEquals("tornex-urltest", route.getString("final"))
         val rules = route.getJSONArray("rules")
         assertEquals(2, rules.length())
         assertTrue(rules.getJSONObject(0).getBoolean("ip_is_private"))
-        assertEquals("proxy", rules.getJSONObject(1).getString("outbound"))
+        assertEquals("tornex-urltest", rules.getJSONObject(1).getString("outbound"))
         assertEquals(2, rules.getJSONObject(1).getJSONArray("package_name").length())
         val dns = config.getJSONObject("dns").getJSONArray("servers")
             .getJSONObject(1)
@@ -273,7 +273,7 @@ PersistentKeepalive = 25
         val rules = config.getJSONObject("route").getJSONArray("rules")
         assertEquals("sniff", rules.getJSONObject(0).getString("action"))
         assertEquals("direct", rules.getJSONObject(1).getString("outbound"))
-        assertEquals("proxy", rules.getJSONObject(2).getString("outbound"))
+        assertEquals("tornex-urltest", rules.getJSONObject(2).getString("outbound"))
         assertEquals("direct", rules.getJSONObject(3).getString("outbound"))
         assertEquals(4, rules.length())
     }
@@ -293,7 +293,7 @@ PersistentKeepalive = 25
                 AppSettings(routingMode = "include", selectedPackages = listOf("com.example.browser"), bypassLan = false)
             )
         )
-        assertEquals("proxy", config.getJSONObject("route").getString("final"))
+        assertEquals("tornex-urltest", config.getJSONObject("route").getString("final"))
         val tun = config.getJSONArray("inbounds").getJSONObject(0)
         assertEquals("com.example.browser", tun.getJSONArray("include_package").getString(0))
     }
@@ -315,11 +315,11 @@ PersistentKeepalive = 25
         val dns = config.getJSONObject("dns")
         val servers = dns.getJSONArray("servers")
         val imported = servers.getJSONObject(0)
-        assertEquals("proxy", imported.getString("detour"))
+        assertEquals("tornex-urltest", imported.getString("detour"))
         assertEquals("resolver.example", imported.getJSONObject("tls").getString("server_name"))
         assertEquals("https", servers.getJSONObject(2).getString("type"))
-        assertEquals("proxy", servers.getJSONObject(2).getString("detour"))
-        assertEquals("proxy", config.getJSONObject("route").getString("final"))
+        assertEquals("tornex-urltest", servers.getJSONObject(2).getString("detour"))
+        assertEquals("tornex-urltest", config.getJSONObject("route").getString("final"))
         assertEquals("tornex-bootstrap-dot", config.getJSONObject("route").getString("default_domain_resolver"))
     }
 
@@ -336,7 +336,7 @@ PersistentKeepalive = 25
         val tun = config.getJSONArray("inbounds").getJSONObject(0)
         assertFalse(tun.has("include_package"))
         assertFalse(tun.has("exclude_package"))
-        assertEquals("proxy", config.getJSONObject("route").getString("final"))
+        assertEquals("tornex-urltest", config.getJSONObject("route").getString("final"))
     }
 
 

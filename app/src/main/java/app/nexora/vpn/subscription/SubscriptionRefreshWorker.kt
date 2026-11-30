@@ -33,8 +33,8 @@ class SubscriptionRefreshWorker(
             val subscription = current.subscriptions.firstOrNull { it.id == subscriptionId }
                 ?: return Result.success()
 
-            val body = withContext(Dispatchers.IO) { SubscriptionFetcher.fetch(subscription.url) }
-            val parsed = withContext(Dispatchers.Default) { ProfileParser.parseText(body).distinctBy { it.rawConfig } }
+            val fetched = withContext(Dispatchers.IO) { SubscriptionFetcher.fetchWithMetadata(subscription.url) }
+            val parsed = withContext(Dispatchers.Default) { ProfileParser.parseText(fetched.body).distinctBy { it.rawConfig } }
             if (parsed.isEmpty()) return Result.failure()
 
             VaultProcessLock.mutex.withLock {
@@ -49,7 +49,13 @@ class SubscriptionRefreshWorker(
                     // was running. Never apply a response fetched from an outdated URL.
                     return@withLock
                 }
-                val merged = SubscriptionManager.mergeRefresh(latest, subscriptionId, parsed)
+                val merged = SubscriptionManager.mergeRefresh(
+                    latest,
+                    subscriptionId,
+                    parsed,
+                    usage = fetched.usage,
+                    webPageUrl = fetched.webPageUrl
+                )
                 withContext(Dispatchers.IO) { store.save(merged) }
                 applicationContext.sendBroadcast(
                     Intent(ACTION_REFRESHED).setPackage(applicationContext.packageName)

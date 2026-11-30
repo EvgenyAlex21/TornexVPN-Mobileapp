@@ -146,4 +146,32 @@ Endpoint = wireguard.example:51820
         org.junit.Assert.assertTrue(error.message.orEmpty().contains("DNS-сервер WireGuard"))
     }
 
+
+    @Test
+    fun parsesAndValidatesXrayJsonConfigDuringImport() {
+        val json = """{"outbounds":[{"protocol":"vless","tag":"proxy","settings":{"vnext":[{"address":"edge.example","port":443,"users":[{"id":"11111111-1111-1111-1111-111111111111"}]}]}}]}"""
+        val node = ProfileParser.parseText(json).single()
+        assertEquals("JSON", node.protocol)
+        assertEquals("edge.example", node.host)
+        val config = org.json.JSONObject(app.tornex.vpn.engine.config.SingBoxConfigBuilder.build(node))
+        assertEquals("tornex-urltest", config.getJSONObject("route").getString("final"))
+    }
+
+    @Test
+    fun wrapsSingleSingBoxOutboundAndCreatesAndroidTun() {
+        val json = """{"type":"vless","tag":"proxy","server":"edge.example","server_port":443,"uuid":"11111111-1111-1111-1111-111111111111"}"""
+        val node = ProfileParser.parseText(json).single()
+        val config = org.json.JSONObject(app.tornex.vpn.engine.config.SingBoxConfigBuilder.build(node))
+        assertEquals("tun", config.getJSONArray("inbounds").getJSONObject(0).getString("type"))
+        assertEquals("tornex-urltest", config.getJSONObject("route").getString("final"))
+    }
+
+    @Test
+    fun rejectsSingBoxJsonWithoutOutboundsInsteadOfImportingUnusableProfile() {
+        val error = assertThrows(IllegalArgumentException::class.java) {
+            ProfileParser.parseText("""{"inbounds":[{"type":"tun"}]}""")
+        }
+        org.junit.Assert.assertTrue(error.message.orEmpty().contains("outbounds"))
+    }
+
 }

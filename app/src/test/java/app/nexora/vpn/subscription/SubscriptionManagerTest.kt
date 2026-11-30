@@ -3,6 +3,7 @@ package app.tornex.vpn.subscription
 import app.tornex.vpn.data.AppSnapshot
 import app.tornex.vpn.data.NodeProfile
 import app.tornex.vpn.data.SubscriptionProfile
+import app.tornex.vpn.data.SubscriptionUsage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -76,4 +77,27 @@ class SubscriptionManagerTest {
         assertTrue(result.subscriptions.isEmpty())
         assertEquals(result, SubscriptionManager.removeSubscription(result, "unknown"))
     }
+
+    @Test
+    fun refreshUpdatesUsageMetadataAndPreservesItWhenProviderOmitsHeaders() {
+        val oldUsage = SubscriptionUsage(uploadBytes = 10L, downloadBytes = 20L, totalBytes = 100L, expiresAtEpochSeconds = 1_900_000_000L)
+        val old = SubscriptionProfile(
+            id = "sub", name = "Main", url = "https://example.test/sub",
+            usage = oldUsage, webPageUrl = "https://example.test/account"
+        )
+        val node = NodeProfile(id = "n", name = "Node", protocol = "VLESS", host = "edge.test", port = 443, rawConfig = "link", subscriptionId = "sub")
+        val snapshot = AppSnapshot(nodes = listOf(node), subscriptions = listOf(old))
+        val refreshed = SubscriptionManager.mergeRefresh(snapshot, "sub", listOf(node.copy(name = "Refreshed")), refreshedAt = 777L)
+        assertEquals(oldUsage, refreshed.subscriptions.single().usage)
+        assertEquals("https://example.test/account", refreshed.subscriptions.single().webPageUrl)
+
+        val nextUsage = SubscriptionUsage(uploadBytes = 15L, downloadBytes = 25L, totalBytes = 100L, expiresAtEpochSeconds = 1_910_000_000L)
+        val withHeaders = SubscriptionManager.mergeRefresh(
+            snapshot, "sub", listOf(node), refreshedAt = 888L,
+            usage = nextUsage, webPageUrl = "https://example.test/new-account"
+        )
+        assertEquals(nextUsage, withHeaders.subscriptions.single().usage)
+        assertEquals("https://example.test/new-account", withHeaders.subscriptions.single().webPageUrl)
+    }
+
 }

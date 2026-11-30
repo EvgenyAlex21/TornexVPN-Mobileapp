@@ -95,7 +95,9 @@ object SnapshotDelta {
                     name = if (value.name != original.name) value.name else current.name,
                     url = if (value.url != original.url) value.url else current.url,
                     updatedAt = if (value.updatedAt != original.updatedAt) value.updatedAt else current.updatedAt,
-                    nodeIds = rebasedNodeIds
+                    nodeIds = rebasedNodeIds,
+                    usage = if (value.usage != original.usage) value.usage else current.usage,
+                    webPageUrl = if (value.webPageUrl != original.webPageUrl) value.webPageUrl else current.webPageUrl
                 )
                 if (index >= 0) result[index] = merged else result += merged
             }

@@ -3,6 +3,7 @@ package app.tornex.vpn.subscription
 import app.tornex.vpn.data.AppSnapshot
 import app.tornex.vpn.data.NodeProfile
 import app.tornex.vpn.data.SubscriptionProfile
+import app.tornex.vpn.data.SubscriptionUsage
 
 /** Pure snapshot transformations for subscription lifecycle operations. */
 object SubscriptionManager {
@@ -15,7 +16,9 @@ object SubscriptionManager {
         snapshot: AppSnapshot,
         subscriptionId: String,
         parsedNodes: List<NodeProfile>,
-        refreshedAt: Long = System.currentTimeMillis()
+        refreshedAt: Long = System.currentTimeMillis(),
+        usage: SubscriptionUsage? = null,
+        webPageUrl: String? = null
     ): AppSnapshot {
         val currentSubscription = snapshot.subscriptions.firstOrNull { it.id == subscriptionId }
             ?: throw IllegalArgumentException("Подписка больше не существует")
@@ -49,7 +52,9 @@ object SubscriptionManager {
 
         val updatedSubscription = currentSubscription.copy(
             updatedAt = refreshedAt,
-            nodeIds = refreshedNodes.map { it.id }
+            nodeIds = refreshedNodes.map { it.id },
+            usage = usage ?: currentSubscription.usage,
+            webPageUrl = webPageUrl ?: currentSubscription.webPageUrl
         )
         return snapshot.copy(
             nodes = otherNodes + refreshedNodes,

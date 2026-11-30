@@ -165,6 +165,19 @@ class EncryptedProfileStore(private val directory: File) {
                 "Подписка содержит слишком много серверов или повторяющиеся ID"
             }
             require(subscription.nodeIds.all { it in nodeIds }) { "Подписка ссылается на отсутствующий сервер" }
+            subscription.usage?.let { usage ->
+                require(listOf(usage.uploadBytes, usage.downloadBytes, usage.totalBytes, usage.expiresAtEpochSeconds).filterNotNull().all { it >= 0L }) {
+                    "Метаданные лимита подписки содержат отрицательное значение"
+                }
+                require(usage.fetchedAtMillis >= 0L) { "Некорректная дата получения лимита подписки" }
+            }
+            subscription.webPageUrl?.let { pageUrl ->
+                val pageUri = runCatching { java.net.URI(pageUrl) }.getOrNull()
+                require(pageUrl.length <= 2048 && pageUri?.scheme.equals("https", ignoreCase = true) &&
+                    !pageUri?.host.isNullOrBlank() && pageUri?.userInfo == null) {
+                    "Ссылка на страницу подписки должна использовать HTTPS"
+                }
+            }
         }
         require(snapshot.selectedNodeId == null || snapshot.selectedNodeId in nodeIds) {
             "Выбранный сервер отсутствует в хранилище"
@@ -217,6 +230,16 @@ class EncryptedProfileStore(private val directory: File) {
                 put("url", subscription.url)
                 put("updatedAt", subscription.updatedAt)
                 put("nodeIds", JSONArray(subscription.nodeIds))
+                subscription.usage?.let { usage ->
+                    put("usage", JSONObject().apply {
+                        usage.uploadBytes?.let { put("uploadBytes", it) }
+                        usage.downloadBytes?.let { put("downloadBytes", it) }
+                        usage.totalBytes?.let { put("totalBytes", it) }
+                        usage.expiresAtEpochSeconds?.let { put("expiresAtEpochSeconds", it) }
+                        put("fetchedAtMillis", usage.fetchedAtMillis)
+                    })
+                }
+                subscription.webPageUrl?.let { put("webPageUrl", it) }
             })
         }
         val settings = JSONObject().apply {
@@ -230,7 +253,7 @@ class EncryptedProfileStore(private val directory: File) {
             put("killSwitchRequested", snapshot.settings.killSwitchRequested)
             put("autoRefreshSubscriptions", snapshot.settings.autoRefreshSubscriptions)
         }
-        root.put("schemaVersion", 3)
+        root.put("schemaVersion", 4)
         root.put("nodes", nodes)
         root.put("subscriptions", subscriptions)
         root.put("settings", settings)
@@ -260,7 +283,7 @@ class EncryptedProfileStore(private val directory: File) {
     private fun decodeSnapshot(raw: String): AppSnapshot {
         val root = JSONObject(raw)
         val schemaVersion = root.optInt("schemaVersion", -1)
-        require(schemaVersion in 1..3) { "Неподдерживаемая версия хранилища" }
+        require(schemaVersion in 1..4) { "Неподдерживаемая версия хранилища" }
         val nodes = mutableListOf<NodeProfile>()
         val nodeArray = root.optJSONArray("nodes") ?: JSONArray()
         for (i in 0 until nodeArray.length()) {
@@ -282,12 +305,24 @@ class EncryptedProfileStore(private val directory: File) {
         for (i in 0 until subArray.length()) {
             val item = subArray.getJSONObject(i)
             val ids = item.optJSONArray("nodeIds") ?: JSONArray()
+            val usageJson = item.optJSONObject("usage")
+            val usage = usageJson?.let {
+                SubscriptionUsage(
+                    uploadBytes = if (it.has("uploadBytes")) it.optLong("uploadBytes").takeIf { value -> value >= 0L } else null,
+                    downloadBytes = if (it.has("downloadBytes")) it.optLong("downloadBytes").takeIf { value -> value >= 0L } else null,
+                    totalBytes = if (it.has("totalBytes")) it.optLong("totalBytes").takeIf { value -> value >= 0L } else null,
+                    expiresAtEpochSeconds = if (it.has("expiresAtEpochSeconds")) it.optLong("expiresAtEpochSeconds").takeIf { value -> value > 0L } else null,
+                    fetchedAtMillis = it.optLong("fetchedAtMillis", 0L)
+                )
+            }
             subscriptions += SubscriptionProfile(
                 id = item.getString("id"),
                 name = item.getString("name"),
                 url = item.getString("url"),
                 updatedAt = item.optLong("updatedAt", 0L),
-                nodeIds = (0 until ids.length()).map { ids.getString(it) }
+                nodeIds = (0 until ids.length()).map { ids.getString(it) },
+                usage = usage,
+                webPageUrl = item.optString("webPageUrl").takeIf { value -> value.isNotBlank() && value != "null" }
             )
         }
         val settingsJson = root.optJSONObject("settings") ?: JSONObject()

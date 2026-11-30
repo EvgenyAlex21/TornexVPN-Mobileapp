@@ -103,6 +103,7 @@ import app.tornex.vpn.data.SnapshotDelta
 import app.tornex.vpn.data.EncryptedBackup
 import app.tornex.vpn.data.NodeProfile
 import app.tornex.vpn.data.SubscriptionProfile
+import app.tornex.vpn.data.SubscriptionUsage
 import app.tornex.vpn.importer.ProfileParser
 import app.tornex.vpn.qr.QrCodeEncoder
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
@@ -122,6 +123,7 @@ import app.tornex.vpn.platform.VpnRuntimeStatus
 import app.tornex.vpn.platform.VpnConfigFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.InputStream
@@ -163,6 +165,15 @@ class MainActivity : ComponentActivity() {
 }
 
 private data class LaunchableApp(val packageName: String, val label: String)
+
+private data class TrafficUiState(
+    val available: Boolean = false,
+    val receivedBytes: Long = 0L,
+    val sentBytes: Long = 0L,
+    val receiveBytesPerSecond: Long = 0L,
+    val sendBytesPerSecond: Long = 0L,
+    val source: String = "none"
+)
 
 private fun loadLaunchableApps(context: Context): List<LaunchableApp> {
     val query = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
@@ -233,6 +244,8 @@ private fun TornexApp(store: EncryptedProfileStore, initialImportText: String?, 
     var refreshingSubscriptionId by remember { mutableStateOf<String?>(null) }
     var probingNodeId by remember { mutableStateOf<String?>(null) }
     var probeResults by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var trafficStats by remember { mutableStateOf(TrafficUiState()) }
+    var vpnLatencyMs by remember { mutableStateOf<Long?>(null) }
     var nodePendingDelete by remember { mutableStateOf<NodeProfile?>(null) }
     var subscriptionPendingDelete by remember { mutableStateOf<SubscriptionProfile?>(null) }
     var launchableApps by remember { mutableStateOf(emptyList<LaunchableApp>()) }
@@ -348,6 +361,24 @@ private fun TornexApp(store: EncryptedProfileStore, initialImportText: String?, 
                     TornexVpnService.ACTION_STATUS -> {
                         vpnStatus = intent.getStringExtra(TornexVpnService.EXTRA_STATE) ?: TornexVpnService.STATE_FAILED
                         vpnMessage = intent.getStringExtra(TornexVpnService.EXTRA_MESSAGE).orEmpty()
+                        if (vpnStatus != TornexVpnService.STATE_TUN_READY && vpnStatus != TornexVpnService.STATE_STARTING) {
+                            trafficStats = TrafficUiState()
+                            vpnLatencyMs = null
+                        }
+                    }
+                    TornexVpnService.ACTION_LATENCY -> {
+                        val latency = intent.getLongExtra(TornexVpnService.EXTRA_LATENCY_MS, -1L)
+                        vpnLatencyMs = latency.takeIf { it >= 0L }
+                    }
+                    TornexVpnService.ACTION_TRAFFIC -> {
+                        trafficStats = TrafficUiState(
+                            available = intent.getBooleanExtra(TornexVpnService.EXTRA_TRAFFIC_AVAILABLE, false),
+                            receivedBytes = intent.getLongExtra(TornexVpnService.EXTRA_RX_BYTES, 0L).coerceAtLeast(0L),
+                            sentBytes = intent.getLongExtra(TornexVpnService.EXTRA_TX_BYTES, 0L).coerceAtLeast(0L),
+                            receiveBytesPerSecond = intent.getLongExtra(TornexVpnService.EXTRA_RX_BPS, 0L).coerceAtLeast(0L),
+                            sendBytesPerSecond = intent.getLongExtra(TornexVpnService.EXTRA_TX_BPS, 0L).coerceAtLeast(0L),
+                            source = intent.getStringExtra(TornexVpnService.EXTRA_TRAFFIC_SOURCE) ?: TornexVpnService.SOURCE_NONE
+                        )
                     }
                     app.tornex.vpn.subscription.SubscriptionRefreshWorker.ACTION_REFRESHED -> {
                         scope.launch {
@@ -364,6 +395,8 @@ private fun TornexApp(store: EncryptedProfileStore, initialImportText: String?, 
         }
         val filter = IntentFilter().apply {
             addAction(TornexVpnService.ACTION_STATUS)
+            addAction(TornexVpnService.ACTION_TRAFFIC)
+            addAction(TornexVpnService.ACTION_LATENCY)
             addAction(app.tornex.vpn.subscription.SubscriptionRefreshWorker.ACTION_REFRESHED)
         }
         if (Build.VERSION.SDK_INT >= 33) {
@@ -433,9 +466,10 @@ private fun TornexApp(store: EncryptedProfileStore, initialImportText: String?, 
         require(trimmed.isNotEmpty()) { "Добавьте ссылку или текст конфигурации" }
         val isSubscription = trimmed.startsWith("https://", ignoreCase = true)
         val subscriptionId = if (isSubscription) UUID.randomUUID().toString() else null
-        val body = if (isSubscription) {
-            withContext(Dispatchers.IO) { SubscriptionFetcher.fetch(trimmed) }
-        } else trimmed
+        val fetched = if (isSubscription) {
+            withContext(Dispatchers.IO) { SubscriptionFetcher.fetchWithMetadata(trimmed) }
+        } else null
+        val body = fetched?.body ?: trimmed
         val parsed = withContext(Dispatchers.Default) { ProfileParser.parseText(body) }
         val importedNodes = if (subscriptionId != null) parsed.map { it.copy(subscriptionId = subscriptionId) } else parsed
         val newSubscription = if (subscriptionId != null) {
@@ -443,7 +477,9 @@ private fun TornexApp(store: EncryptedProfileStore, initialImportText: String?, 
                 id = subscriptionId,
                 name = "Подписка ${snapshot.subscriptions.size + 1}",
                 url = trimmed,
-                nodeIds = importedNodes.map { it.id }
+                nodeIds = importedNodes.map { it.id },
+                usage = fetched?.usage,
+                webPageUrl = fetched?.webPageUrl
             )
         } else null
         val next = snapshot.copy(
@@ -499,9 +535,15 @@ private fun TornexApp(store: EncryptedProfileStore, initialImportText: String?, 
         require(vaultAvailable) { "Хранилище не открыто; обновление заблокировано" }
         val currentSubscription = snapshot.subscriptions.firstOrNull { it.id == subscription.id }
             ?: throw IllegalArgumentException("Подписка больше не существует")
-        val body = withContext(Dispatchers.IO) { SubscriptionFetcher.fetch(currentSubscription.url) }
-        val parsed = withContext(Dispatchers.Default) { ProfileParser.parseText(body).distinctBy { it.rawConfig } }
-        val next = SubscriptionManager.mergeRefresh(snapshot, currentSubscription.id, parsed)
+        val fetched = withContext(Dispatchers.IO) { SubscriptionFetcher.fetchWithMetadata(currentSubscription.url) }
+        val parsed = withContext(Dispatchers.Default) { ProfileParser.parseText(fetched.body).distinctBy { it.rawConfig } }
+        val next = SubscriptionManager.mergeRefresh(
+            snapshot,
+            currentSubscription.id,
+            parsed,
+            usage = fetched.usage,
+            webPageUrl = fetched.webPageUrl
+        )
         commitSnapshot(next)
         return next.subscriptions.first { it.id == currentSubscription.id }.nodeIds.size
     }
@@ -547,6 +589,25 @@ private fun TornexApp(store: EncryptedProfileStore, initialImportText: String?, 
                 throw cancelled
             } catch (error: Exception) {
                 notifyUser("Не удалось настроить автообновление подписок: ${error.message}")
+            }
+        }
+    }
+
+    val selectedNodeForProbe = snapshot.nodes.firstOrNull { it.id == snapshot.selectedNodeId }
+        ?: snapshot.nodes.firstOrNull()
+    LaunchedEffect(selectedNodeForProbe?.id, activeTab, vpnStatus, isLoaded) {
+        val node = selectedNodeForProbe
+        val shouldProbe = isLoaded && node != null &&
+            (activeTab == Tab.HOME || activeTab == Tab.SERVERS) &&
+            vpnStatus != TornexVpnService.STATE_TUN_READY &&
+            vpnStatus != TornexVpnService.STATE_STARTING
+        if (shouldProbe && node != null) {
+            while (true) {
+                val summary = runCatching {
+                    withContext(Dispatchers.IO) { EndpointProbe.probe(node).toUiText() }
+                }.getOrElse { "Проверка не выполнена" }
+                probeResults = probeResults + (node.id to summary)
+                delay(30_000)
             }
         }
     }
@@ -694,6 +755,9 @@ private fun TornexApp(store: EncryptedProfileStore, initialImportText: String?, 
                             onOpenServers = { activeTab = Tab.SERVERS },
                             vpnStatus = vpnStatus,
                             vpnMessage = vpnMessage,
+                            traffic = trafficStats,
+                            probeSummary = selectedNodeForProbe?.let { probeResults[it.id] },
+                            latencyMs = vpnLatencyMs,
                             onConnect = {
                                 if (vpnStatus == TornexVpnService.STATE_TUN_READY || vpnStatus == TornexVpnService.STATE_STARTING) disconnectVpn()
                                 else connectVpn()
@@ -1053,6 +1117,9 @@ private fun HomeScreen(
     onOpenServers: () -> Unit,
     vpnStatus: String,
     vpnMessage: String,
+    traffic: TrafficUiState,
+    probeSummary: String?,
+    latencyMs: Long?,
     onConnect: () -> Unit,
     onExportSelected: () -> Unit
 ) {
@@ -1138,8 +1205,16 @@ private fun HomeScreen(
             if (selected == null) {
                 EmptyServerCard(onImport = onImport, onImportFile = onImportFile)
             } else {
-                SelectedNodeCard(node = selected, onOpenServers = onOpenServers)
+                SelectedNodeCard(
+                    node = selected,
+                    probeSummary = if (vpnStatus == TornexVpnService.STATE_TUN_READY && latencyMs == null) "URL-проверка через VPN ожидается" else probeSummary,
+                    latencyMs = latencyMs.takeIf { vpnStatus == TornexVpnService.STATE_TUN_READY },
+                    onOpenServers = onOpenServers
+                )
             }
+        }
+        item {
+            TrafficStatsCard(traffic = traffic, connected = vpnStatus == TornexVpnService.STATE_TUN_READY)
         }
         item {
             OutlinedButton(
@@ -1196,7 +1271,7 @@ private fun EmptyServerCard(onImport: () -> Unit, onImportFile: () -> Unit) {
 }
 
 @Composable
-private fun SelectedNodeCard(node: NodeProfile, onOpenServers: () -> Unit) {
+private fun SelectedNodeCard(node: NodeProfile, probeSummary: String?, latencyMs: Long?, onOpenServers: () -> Unit) {
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), shape = RoundedCornerShape(20.dp)) {
         Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)).background(Color(0xFF1D3D4B)), contentAlignment = Alignment.Center) {
@@ -1206,6 +1281,15 @@ private fun SelectedNodeCard(node: NodeProfile, onOpenServers: () -> Unit) {
             Column(Modifier.weight(1f)) {
                 Text(node.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(node.endpointLabel(), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    latencyMs?.let { "RTT через VPN · URL: ${it} мс" }
+                        ?: if (probeSummary?.startsWith("RTT через VPN") == true) probeSummary
+                        else probeSummary?.takeIf { it.isNotBlank() } ?: "Ожидается проверка узла",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
             TextButton(onClick = onOpenServers) { Text("Выбрать") }
         }
@@ -1221,6 +1305,67 @@ private fun QuickStatCard(title: String, value: String, modifier: Modifier = Mod
         }
     }
 }
+
+@Composable
+private fun TrafficStatsCard(traffic: TrafficUiState, connected: Boolean) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = RoundedCornerShape(18.dp)
+    ) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Трафик текущего сеанса", fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.weight(1f))
+                Text(
+                    when {
+                        !traffic.available || !connected -> "—"
+                        traffic.source == TornexVpnService.SOURCE_LIBBOX -> "ЯДРО"
+                        else -> "ОЦЕНКА"
+                    },
+                    color = MaterialTheme.colorScheme.primary,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            if (!connected) {
+                Text("Подключите VPN, чтобы увидеть скорость и счётчики.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+            } else if (!traffic.available) {
+                Text("Счётчики трафика недоступны на этом устройстве.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    QuickStatCard("↓ Скорость", formatRate(traffic.receiveBytesPerSecond), Modifier.weight(1f))
+                    QuickStatCard("↑ Скорость", formatRate(traffic.sendBytesPerSecond), Modifier.weight(1f))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    QuickStatCard("Получено", formatBytes(traffic.receivedBytes), Modifier.weight(1f))
+                    QuickStatCard("Отправлено", formatBytes(traffic.sentBytes), Modifier.weight(1f))
+                }
+                Text(
+                    if (traffic.source == TornexVpnService.SOURCE_LIBBOX)
+                        "Источник: встроенная статистика sing-box. Скорость и объём относятся к текущему процессу ядра."
+                    else
+                        "Оценка по UID Tornex: может включать служебные запросы и не учитывать весь трафик приложений, перенаправленный через VPN.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 10.sp
+                )
+            }
+        }
+    }
+}
+
+private fun formatBytes(value: Long): String {
+    if (value < 1024L) return "$value Б"
+    val units = listOf("КБ", "МБ", "ГБ", "ТБ")
+    var amount = value.toDouble()
+    var unit = -1
+    while (amount >= 1024.0 && unit < units.lastIndex) {
+        amount /= 1024.0
+        unit++
+    }
+    return String.format(java.util.Locale.getDefault(), "%.1f %s", amount, units[unit])
+}
+
+private fun formatRate(value: Long): String = "${formatBytes(value)}/с"
 
 @Composable
 private fun ServersScreen(
@@ -1650,6 +1795,7 @@ private fun SettingsScreen(
                         Column(Modifier.weight(1f)) {
                             Text(subscription.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text("${subscription.nodeIds.size} серверов · HTTPS", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
+                            SubscriptionUsageDetails(subscription.usage, subscription.webPageUrl)
                         }
                         OutlinedButton(
                             onClick = { onRefreshSubscription(subscription) },
@@ -1671,7 +1817,51 @@ private fun SettingsScreen(
             FeatureInfoCard("Сетевое ядро", "Android PlatformInterface и CommandServer связаны в исходниках. Настоящий AAR libbox 1.14.4 в архив не вложен; JNI, создание TUN и передача трафика ещё не подтверждены.", "Ожидает AAR")
         }
         item {
-            FeatureInfoCard("Версия", "Tornex VPN 0.21.0 · Android 8.0+ · Kotlin / Jetpack Compose.", "Source build")
+            FeatureInfoCard("Версия", "Tornex VPN 0.22.0 · Android 8.0+ · Kotlin / Jetpack Compose.", "Source build")
+        }
+    }
+}
+
+@Composable
+private fun SubscriptionUsageDetails(usage: SubscriptionUsage?, webPageUrl: String?) {
+    if (usage == null && webPageUrl.isNullOrBlank()) return
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        if (usage != null) {
+            val total = usage.totalBytes
+            val bothCountersKnown = usage.uploadBytes != null && usage.downloadBytes != null
+            val used = if (bothCountersKnown) {
+                val upload = usage.uploadBytes ?: 0L
+                val download = usage.downloadBytes ?: 0L
+                if (Long.MAX_VALUE - upload < download) Long.MAX_VALUE else upload + download
+            } else null
+            val quotaText = when {
+                total != null && total > 0L && used != null ->
+                    "Использовано ${formatBytes(used)} из ${formatBytes(total)} · осталось ${formatBytes((total - used).coerceAtLeast(0L))}"
+                total != null && total > 0L -> "Лимит ${formatBytes(total)} · провайдер не передал оба счётчика использования"
+                usage.uploadBytes != null || usage.downloadBytes != null ->
+                    "↑ ${usage.uploadBytes?.let(::formatBytes) ?: "—"} · ↓ ${usage.downloadBytes?.let(::formatBytes) ?: "—"}"
+                else -> "Лимит трафика не указан"
+            }
+            Text(quotaText, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
+            usage.expiresAtEpochSeconds?.let { expires ->
+                val date = runCatching {
+                    java.time.Instant.ofEpochSecond(expires).atZone(java.time.ZoneId.systemDefault())
+                        .format(java.time.format.DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm"))
+                }.getOrNull()
+                if (date != null) {
+                    val expired = expires <= System.currentTimeMillis() / 1000L
+                    Text(
+                        if (expired) "Подписка истекла: $date" else "Действует до: $date",
+                        color = if (expired) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 11.sp
+                    )
+                }
+            }
+        } else {
+            Text("Провайдер не передал данные лимита", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
+        }
+        if (!webPageUrl.isNullOrBlank()) {
+            Text("Есть ссылка на страницу подписки", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp)
         }
     }
 }

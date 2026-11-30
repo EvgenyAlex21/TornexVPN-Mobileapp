@@ -25,7 +25,10 @@ object SingBoxConfigBuilder {
         }
         if (profile.protocol.equals("JSON", ignoreCase = true)) {
             val supplied = JSONObject(profile.rawConfig)
-            return applyRoutingToCustomConfig(supplied, settings).toString(2)
+            val normalized = if (XrayJsonConfigConverter.isXray(supplied)) {
+                XrayJsonConfigConverter.convert(supplied)
+            } else supplied
+            return applyRoutingToCustomConfig(normalized, settings).toString(2)
         }
 
         val outbound = buildOutbound(profile)
@@ -34,6 +37,7 @@ object SingBoxConfigBuilder {
             .put(outbound)
             .put(JSONObject().put("type", "direct").put("tag", "direct"))
             .put(JSONObject().put("type", "block").put("tag", "block"))
+            .put(VpnLatencyConfig.outbound(PROXY_TAG))
 
         val dns = JSONObject()
             .put(
@@ -45,7 +49,7 @@ object SingBoxConfigBuilder {
             .put("final", DNS_TAG)
             .put("strategy", "prefer_ipv4")
 
-        val route = RoutingPolicyCompiler.buildRoute(settings, PROXY_TAG)
+        val route = RoutingPolicyCompiler.buildRoute(settings, VpnLatencyConfig.GROUP_TAG)
             .put("default_domain_resolver", "bootstrap-dns")
             .put("auto_detect_interface", true)
 
@@ -155,7 +159,7 @@ object SingBoxConfigBuilder {
         val outbounds = config.optJSONArray("outbounds")
         require(outbounds != null && outbounds.length() > 0 &&
             (0 until outbounds.length()).any { outbounds.optJSONObject(it)?.has("type") == true }) {
-            "Для запуска требуется sing-box JSON с массивом outbounds и полями type; Xray JSON пока можно только хранить"
+            "Для запуска требуется sing-box JSON с массивом outbounds и полями type; Xray JSON должен пройти конвертацию в поддерживаемый формат"
         }
 
         val inbounds = config.optJSONArray("inbounds")
@@ -234,7 +238,7 @@ object SingBoxConfigBuilder {
         }
         val configuredFinal = route.optString("final").takeIf { it.isNotBlank() }
             ?.takeIf(::isVpnOutboundTag)
-        val finalTag = configuredFinal
+        var finalTag = configuredFinal
             ?: (0 until outbounds.length()).mapNotNull { outbounds.optJSONObject(it) }
                 .firstOrNull { it.optString("type") !in setOf("direct", "block", "dns") }
                 ?.optString("tag")?.takeIf { it.isNotBlank() }
@@ -242,6 +246,19 @@ object SingBoxConfigBuilder {
                 .firstOrNull { it.optString("type").isNotBlank() }
                 ?.optString("tag")?.takeIf { it.isNotBlank() }
             ?: throw IllegalArgumentException("В custom JSON не найден исходящий VPN outbound или endpoint")
+
+        // Add an active URL-test group around a plain proxy outbound. Existing selector/urltest
+        // groups and WireGuard endpoints are preserved without being rewritten.
+        val finalOutbound = (0 until outbounds.length()).mapNotNull { outbounds.optJSONObject(it) }
+            .firstOrNull { it.optString("tag") == finalTag }
+        val finalType = finalOutbound?.optString("type")?.lowercase().orEmpty()
+        if (finalOutbound != null && finalType !in setOf("direct", "block", "dns", "selector", "urltest")) {
+            require((0 until outbounds.length()).none { outbounds.optJSONObject(it)?.optString("tag") == VpnLatencyConfig.GROUP_TAG }) {
+                "В custom JSON уже занят служебный tag ${VpnLatencyConfig.GROUP_TAG}; переименуйте его для включения RTT"
+            }
+            outbounds.put(VpnLatencyConfig.outbound(finalTag))
+            finalTag = VpnLatencyConfig.GROUP_TAG
+        }
 
         val configuredRules = route.opt("rules")
         require(configuredRules == null || configuredRules is JSONArray) {

@@ -1,7 +1,9 @@
 package app.tornex.vpn.importer
 
 import app.tornex.vpn.data.NodeProfile
+import app.tornex.vpn.engine.config.XrayJsonConfigConverter
 import org.json.JSONObject
+import org.json.JSONArray
 import java.net.URI
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
@@ -34,23 +36,11 @@ object ProfileParser {
             )
         }
 
-        if (text.startsWith("{")) {
-            require(text.toByteArray(StandardCharsets.UTF_8).size <= 1_048_576) {
-                "Пользовательская JSON-конфигурация превышает 1 МиБ"
+        if (text.startsWith("{") || text.startsWith("[")) {
+            require(text.toByteArray(StandardCharsets.UTF_8).size <= 1_500_000) {
+                "Пользовательская JSON-подписка превышает 1,5 МБ"
             }
-            val json = JSONObject(text)
-            require(json.has("outbounds") || json.has("inbounds")) {
-                "JSON не похож на конфигурацию Xray или sing-box"
-            }
-            return listOf(
-                NodeProfile(
-                    name = "Пользовательская JSON-конфигурация",
-                    protocol = "JSON",
-                    host = "",
-                    port = 0,
-                    rawConfig = text
-                )
-            )
+            return parseJsonProfiles(text)
         }
 
         val lines = text.lineSequence()
@@ -82,6 +72,110 @@ object ProfileParser {
         }
         if (parsed.isEmpty()) throw IllegalArgumentException(errors.firstOrNull() ?: "Не найдены поддерживаемые ссылки")
         return parsed.distinctBy { it.rawConfig }
+    }
+
+    private fun parseJsonProfiles(text: String): List<NodeProfile> {
+        val rootObject = if (text.startsWith("{")) JSONObject(text) else null
+        val configs = when {
+            rootObject?.optJSONArray("configs") != null -> rootObject.optJSONArray("configs")!!
+            text.startsWith("[") -> JSONArray(text)
+            else -> null
+        }
+        if (configs != null) {
+            require(configs.length() in 1..MAX_IMPORTED_PROFILES) {
+                "JSON-подписка должна содержать от 1 до $MAX_IMPORTED_PROFILES конфигураций"
+            }
+            return (0 until configs.length()).mapIndexedNotNull { index, itemIndex ->
+                val item = configs.optJSONObject(itemIndex)
+                    ?: throw IllegalArgumentException("JSON-профиль ${index + 1} должен быть объектом")
+                val normalized = normalizeJsonProfile(item)
+                nodeFromJson(normalized, "JSON-профиль ${index + 1}")
+            }.distinctBy { it.rawConfig }
+        }
+        val root = rootObject ?: throw IllegalArgumentException("JSON должен быть объектом или массивом конфигураций")
+        val normalized = normalizeJsonProfile(root)
+        return listOf(nodeFromJson(normalized, "Пользовательская JSON-конфигурация"))
+    }
+
+    private fun normalizeJsonProfile(source: JSONObject): JSONObject {
+        if (XrayJsonConfigConverter.isXray(source)) {
+            // Validate supported Xray semantics during import, not later when Connect is tapped.
+            XrayJsonConfigConverter.convert(source)
+            return source
+        }
+        if (source.has("protocol") && source.has("settings")) {
+            val wrapped = JSONObject().put("outbounds", JSONArray().put(source))
+            XrayJsonConfigConverter.convert(wrapped)
+            return wrapped
+        }
+        if (source.has("type") && source.has("server")) {
+            val outbound = JSONObject(source.toString())
+            if (outbound.optString("tag").isBlank()) outbound.put("tag", "proxy")
+            return JSONObject()
+                .put("inbounds", JSONArray().put(defaultTunInbound()))
+                .put("outbounds", JSONArray()
+                    .put(outbound)
+                    .put(JSONObject().put("type", "direct").put("tag", "direct"))
+                    .put(JSONObject().put("type", "block").put("tag", "block")))
+                .put("route", JSONObject().put("final", outbound.getString("tag")))
+        }
+
+        val outboundsValue = source.opt("outbounds")
+        require(outboundsValue is JSONArray && outboundsValue.length() in 1..64) {
+            "В sing-box JSON должен быть массив outbounds с 1–64 элементами"
+        }
+        require((0 until outboundsValue.length()).any { index ->
+            val outbound = outboundsValue.optJSONObject(index)
+            outbound != null && outbound.optString("type").isNotBlank()
+        }) { "В sing-box JSON не найдено ни одного outbound с полем type" }
+
+        val inboundsValue = source.opt("inbounds")
+        require(inboundsValue == null || inboundsValue == JSONObject.NULL || inboundsValue is JSONArray) {
+            "В sing-box JSON массив inbounds имеет неверный тип"
+        }
+        val inbounds = source.optJSONArray("inbounds") ?: JSONArray().also { source.put("inbounds", it) }
+        if ((0 until inbounds.length()).none { inbounds.optJSONObject(it)?.optString("type") == "tun" }) {
+            inbounds.put(defaultTunInbound())
+        }
+        return source
+    }
+
+    private fun defaultTunInbound(): JSONObject = JSONObject()
+        .put("type", "tun")
+        .put("tag", "tun-in")
+        .put("address", JSONArray().put("172.19.0.1/30").put("fdfe:dcba:9876::1/126"))
+        .put("mtu", 1400)
+        .put("auto_route", true)
+        .put("dns_mode", "hijack")
+
+    private fun nodeFromJson(json: JSONObject, fallbackName: String): NodeProfile {
+        val outbounds = json.optJSONArray("outbounds")
+        val firstOutbound = outbounds?.optJSONObject(0)
+        val settings = firstOutbound?.optJSONObject("settings")
+        val vnext = settings?.optJSONArray("vnext")?.optJSONObject(0)
+        val servers = settings?.optJSONArray("servers")?.optJSONObject(0)
+        val host = firstOutbound?.optString("server")?.takeIf { !it.isNullOrBlank() }
+            ?: vnext?.optString("address")?.takeIf { !it.isNullOrBlank() }
+            ?: servers?.optString("address")?.takeIf { !it.isNullOrBlank() }
+            ?: ""
+        val port = firstOutbound?.optInt("server_port", 0)?.takeIf { it > 0 }
+            ?: vnext?.optInt("port", 0)?.takeIf { it > 0 }
+            ?: servers?.optInt("port", 0)?.takeIf { it > 0 }
+            ?: 0
+        val name = json.optString("remarks").takeIf { it.isNotBlank() }
+            ?: json.optString("name").takeIf { it.isNotBlank() }
+            ?: firstOutbound?.optString("tag")?.takeIf { it.isNotBlank() }
+            ?: fallbackName
+        val protocol = if (XrayJsonConfigConverter.isXray(json)) "Xray JSON" else "sing-box JSON"
+        return NodeProfile(
+            name = name.take(256),
+            protocol = "JSON",
+            host = host.take(253),
+            port = port.coerceIn(0, 65535),
+            rawConfig = json.toString()
+        ).also { require(it.rawConfig.toByteArray(StandardCharsets.UTF_8).size <= 1_048_576) {
+            "Одна JSON-конфигурация превышает 1 МиБ"
+        } }
     }
 
     fun parseLink(raw: String): NodeProfile {

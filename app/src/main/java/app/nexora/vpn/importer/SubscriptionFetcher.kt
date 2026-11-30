@@ -1,17 +1,26 @@
 package app.tornex.vpn.importer
 
+import app.tornex.vpn.data.SubscriptionUsage
 import java.io.ByteArrayOutputStream
-import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
 import javax.net.ssl.HttpsURLConnection
 
-/** HTTPS-only subscription loader with redirect, timeout and body-size limits. */
+/** HTTPS-only subscription loader with bounded redirects, timeouts and response size. */
+data class FetchedSubscription(
+    val body: String,
+    val usage: SubscriptionUsage?,
+    val webPageUrl: String?
+)
+
 object SubscriptionFetcher {
     private const val MAX_BYTES = 1_500_000
     private const val MAX_REDIRECTS = 3
 
-    fun fetch(urlText: String): String {
+    /** Backwards-compatible body-only helper. */
+    fun fetch(urlText: String): String = fetchWithMetadata(urlText).body
+
+    fun fetchWithMetadata(urlText: String): FetchedSubscription {
         var current = URI(urlText)
         require(current.scheme.equals("https", ignoreCase = true)) {
             "Подписки принимаются только по HTTPS"
@@ -25,7 +34,8 @@ object SubscriptionFetcher {
                 connection.readTimeout = 15_000
                 connection.instanceFollowRedirects = false
                 connection.setRequestProperty("Accept", "text/plain, application/json, */*")
-                connection.setRequestProperty("User-Agent", "TornexVPN/0.21.0 Android")
+                connection.setRequestProperty("Accept-Encoding", "identity")
+                connection.setRequestProperty("User-Agent", "TornexVPN/0.22.0 Android")
                 connection.connect()
                 val status = connection.responseCode
                 if (status in 300..399) {
@@ -41,10 +51,14 @@ object SubscriptionFetcher {
                 }
                 require(status in 200..299) { "Сервер подписки ответил HTTP $status" }
                 val declaredLength = connection.getHeaderFieldLong("Content-Length", -1L)
-                require(declaredLength <= MAX_BYTES || declaredLength == -1L) {
+                require(declaredLength == -1L || declaredLength in 0..MAX_BYTES.toLong()) {
                     "Файл подписки слишком большой (лимит 1,5 МБ)"
                 }
-                return connection.inputStream.use { input ->
+                val usageHeader = connection.getHeaderField("subscription-userinfo")
+                    ?: connection.getHeaderField("Subscription-Userinfo")
+                val webPageHeader = connection.getHeaderField("profile-web-page-url")
+                    ?: connection.getHeaderField("Profile-Web-Page-Url")
+                val body = connection.inputStream.use { input ->
                     val output = ByteArrayOutputStream()
                     val buffer = ByteArray(8192)
                     var total = 0
@@ -57,6 +71,11 @@ object SubscriptionFetcher {
                     }
                     output.toString(Charsets.UTF_8.name())
                 }
+                return FetchedSubscription(
+                    body = body,
+                    usage = SubscriptionMetadataParser.parseUsage(usageHeader),
+                    webPageUrl = SubscriptionMetadataParser.parseWebPageUrl(webPageHeader)
+                )
             } finally {
                 connection.disconnect()
             }

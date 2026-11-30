@@ -53,7 +53,7 @@ object LibboxRuntimeInitializer {
                 @Suppress("DEPRECATION") packageInfo.versionCode.toLong()
             }
             setOptional(options, "setAppVersion", appVersionCode.toString())
-            setOptional(options, "setAppMarketingVersion", packageInfo.versionName ?: "0.21.0")
+            setOptional(options, "setAppMarketingVersion", packageInfo.versionName ?: "0.22.0")
             setOptional(options, "setOomKillerEnabled", false)
             setOptional(options, "setPowerReportEnabled", false)
 
