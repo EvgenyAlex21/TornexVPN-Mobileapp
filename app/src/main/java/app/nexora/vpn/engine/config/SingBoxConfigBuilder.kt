@@ -32,12 +32,13 @@ object SingBoxConfigBuilder {
         }
 
         val outbound = buildOutbound(profile)
+        applyAdvancedOutboundOptions(outbound, settings)
         val inbounds = JSONArray().put(buildTunInbound(settings))
         val outbounds = JSONArray()
             .put(outbound)
             .put(JSONObject().put("type", "direct").put("tag", "direct"))
             .put(JSONObject().put("type", "block").put("tag", "block"))
-            .put(VpnLatencyConfig.outbound(PROXY_TAG))
+            .put(VpnLatencyConfig.outbound(PROXY_TAG, settings.latencyTestUrl))
 
         val dns = JSONObject()
             .put(
@@ -47,14 +48,14 @@ object SingBoxConfigBuilder {
                     .put(remoteDnsServer(PROXY_TAG, settings.dnsMode))
             )
             .put("final", DNS_TAG)
-            .put("strategy", "prefer_ipv4")
+            .put("strategy", settings.dnsStrategy)
 
         val route = RoutingPolicyCompiler.buildRoute(settings, VpnLatencyConfig.GROUP_TAG)
             .put("default_domain_resolver", "bootstrap-dns")
             .put("auto_detect_interface", true)
 
         return JSONObject()
-            .put("log", JSONObject().put("level", "warn"))
+            .put("log", JSONObject().put("level", settings.logLevel))
             .put("dns", dns)
             .put("inbounds", inbounds)
             .put("outbounds", outbounds)
@@ -106,7 +107,7 @@ object SingBoxConfigBuilder {
         val dns = JSONObject()
             .put("servers", dnsServers)
             .put("final", if (config.dnsServers.isEmpty()) DNS_TAG else "wg-dns-0")
-            .put("strategy", "prefer_ipv4")
+            .put("strategy", settings.dnsStrategy)
         val inbounds = JSONArray().put(buildTunInbound(settings))
         val outbounds = JSONArray()
             .put(JSONObject().put("type", "direct").put("tag", "direct"))
@@ -115,7 +116,7 @@ object SingBoxConfigBuilder {
             .put("default_domain_resolver", "bootstrap-dns")
             .put("auto_detect_interface", true)
         return JSONObject()
-            .put("log", JSONObject().put("level", "warn"))
+            .put("log", JSONObject().put("level", settings.logLevel))
             .put("dns", dns)
             .put("inbounds", inbounds)
             .put("endpoints", endpoints)
@@ -137,7 +138,7 @@ object SingBoxConfigBuilder {
             .put("type", "tun")
             .put("tag", "tun-in")
             .put("address", JSONArray().put("172.19.0.1/30").put("fdfe:dcba:9876::1/126"))
-            .put("mtu", 1400)
+            .put("mtu", settings.mtu)
             .put("auto_route", true)
             .put("dns_mode", "hijack")
             .apply {
@@ -181,6 +182,7 @@ object SingBoxConfigBuilder {
             // Android needs both address families configured so route capture does not
             // silently leave one family outside the TUN when an imported config is partial.
             ensureDualStackTunAddresses(inbound)
+            inbound.put("mtu", settings.mtu)
             // Android package filters are supported on TUN only with auto_route.
             inbound.put("auto_route", true)
             inbound.put("dns_mode", "hijack")
@@ -216,6 +218,12 @@ object SingBoxConfigBuilder {
         require(configuredRoute == null || configuredRoute is JSONObject) {
             "В custom JSON параметр route должен быть JSON-объектом"
         }
+        val logValue = config.opt("log")
+        require(logValue == null || logValue is JSONObject) {
+            "В custom JSON параметр log должен быть JSON-объектом"
+        }
+        val log = config.optJSONObject("log") ?: JSONObject().also { config.put("log", it) }
+        log.put("level", settings.logLevel)
         val route = config.optJSONObject("route") ?: JSONObject().also { config.put("route", it) }
         val endpoints = config.optJSONArray("endpoints") ?: JSONArray()
         fun isVpnOutboundTag(tag: String): Boolean {
@@ -256,7 +264,7 @@ object SingBoxConfigBuilder {
             require((0 until outbounds.length()).none { outbounds.optJSONObject(it)?.optString("tag") == VpnLatencyConfig.GROUP_TAG }) {
                 "В custom JSON уже занят служебный tag ${VpnLatencyConfig.GROUP_TAG}; переименуйте его для включения RTT"
             }
-            outbounds.put(VpnLatencyConfig.outbound(finalTag))
+            outbounds.put(VpnLatencyConfig.outbound(finalTag, settings.latencyTestUrl))
             finalTag = VpnLatencyConfig.GROUP_TAG
         }
 
@@ -306,6 +314,37 @@ object SingBoxConfigBuilder {
         for (index in 0 until generatedRules.length()) mergedRules.put(generatedRules.getJSONObject(index))
         for (index in 0 until existingRules.length()) mergedRules.put(existingRules.getJSONObject(index))
         route.put("rules", mergedRules)
+        val generatedRuleSets = RoutingPolicyCompiler.buildRoute(settings, finalTag).optJSONArray("rule_set")
+        if (generatedRuleSets != null && generatedRuleSets.length() > 0) {
+            val mergedRuleSets = JSONArray()
+            val originalRuleSets = route.optJSONArray("rule_set")
+            val originalTags = linkedSetOf<String>()
+            if (originalRuleSets != null) {
+                for (index in 0 until originalRuleSets.length()) {
+                    val original = originalRuleSets.optJSONObject(index)
+                        ?: throw IllegalArgumentException("route.rule_set[$index] должен быть JSON-объектом")
+                    val tag = original.optString("tag")
+                    require(tag.isNotBlank() && originalTags.add(tag)) {
+                        "В custom JSON обнаружен пустой или повторяющийся tag rule-set"
+                    }
+                    mergedRuleSets.put(original)
+                }
+            }
+            for (index in 0 until generatedRuleSets.length()) {
+                val generated = generatedRuleSets.getJSONObject(index)
+                val tag = generated.optString("tag")
+                require(originalTags.add(tag)) {
+                    "Tag rule-set '$tag' уже используется в custom JSON; выберите другой tag в настройках Tornex"
+                }
+                mergedRuleSets.put(generated)
+            }
+            route.put("rule_set", mergedRuleSets)
+        }
+        // User-selected multiplexing and TLS record fragmentation are applied only to
+        // compatible proxy outbounds; no TLS is silently enabled on plaintext profiles.
+        for (index in 0 until outbounds.length()) {
+            outbounds.optJSONObject(index)?.let { applyAdvancedOutboundOptions(it, settings) }
+        }
         // An imported `final: direct` would quietly bypass the VPN for every unmatched
         // connection. Preserve explicit custom rules, but make the default fail-closed.
         route.put("final", finalTag)
@@ -432,8 +471,35 @@ object SingBoxConfigBuilder {
         servers.put(remoteDnsServer(finalTag, provider, remoteTag))
         dns.put("servers", servers)
             .put("final", remoteTag)
-        if (!dns.has("strategy")) dns.put("strategy", "prefer_ipv4")
+        dns.put("strategy", settings.dnsStrategy)
         return bootstrapTag
+    }
+
+    private fun applyAdvancedOutboundOptions(outbound: JSONObject, settings: AppSettings) {
+        // Multiplexing belongs to proxy outbounds only; applying it to direct,
+        // block, DNS or selector outbounds creates invalid/meaningless config.
+        if (outbound.optString("type") in setOf("direct", "block", "dns", "selector", "urltest")) return
+        if (settings.multiplexEnabled) {
+            outbound.put(
+                "multiplex",
+                JSONObject()
+                    .put("enabled", true)
+                    .put("protocol", settings.multiplexProtocol)
+                    .put("max_connections", settings.multiplexMaxConnections)
+                    .put("padding", false)
+            )
+        } else {
+            outbound.remove("multiplex")
+        }
+        if (settings.tlsRecordFragment) {
+            val tls = outbound.optJSONObject("tls")
+            if (tls != null && tls.optBoolean("enabled", false)) {
+                tls.put("fragment", true)
+                tls.put("record_fragment", true)
+                // sing-box 1.12+ exposes TLS fragmentation and its fallback delay.
+                tls.put("fragment_fallback_delay", "${settings.tlsFragmentFallbackDelayMillis}ms")
+            }
+        }
     }
 
     private fun uniqueTag(base: String, usedTags: MutableSet<String>): String {

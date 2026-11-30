@@ -352,6 +352,20 @@ PersistentKeepalive = 25
     }
 
     @Test
+    fun customJsonReceivesSelectedKernelLogLevelAndMtu() {
+        val custom = NodeProfile(
+            name = "Custom settings",
+            protocol = "JSON",
+            host = "",
+            port = 0,
+            rawConfig = """{"inbounds":[{"type":"tun","address":["172.19.0.1/30"]}],"outbounds":[{"type":"vless","tag":"proxy","server":"edge.example","server_port":443,"uuid":"11111111-1111-1111-1111-111111111111"}]}"""
+        )
+        val config = JSONObject(SingBoxConfigBuilder.build(custom, AppSettings(mtu = 1460, logLevel = "debug")))
+        assertEquals("debug", config.getJSONObject("log").getString("level"))
+        assertEquals(1460, config.getJSONArray("inbounds").getJSONObject(0).getInt("mtu"))
+    }
+
+    @Test
     fun rejectsCustomJsonWithTlsVerificationDisabled() {
         val custom = NodeProfile(
             name = "Unsafe TLS",
@@ -409,6 +423,37 @@ PersistentKeepalive = 25
             SingBoxConfigBuilder.build(custom)
         }
         assertTrue(error.message.orEmpty().contains("Небезопасный"))
+    }
+
+    @Test
+    fun appliesMtuDnsMuxAndTlsFragmentSettingsToGeneratedConfig() {
+        val profile = ProfileParser.parseLink(
+            "vless://11111111-1111-1111-1111-111111111111@edge.example:443?security=tls&sni=edge.example#Advanced"
+        )
+        val config = JSONObject(SingBoxConfigBuilder.build(profile, AppSettings(
+            mtu = 1450,
+            dnsStrategy = "prefer_ipv6",
+            multiplexEnabled = true,
+            multiplexProtocol = "smux",
+            multiplexMaxConnections = 6,
+            tlsRecordFragment = true,
+            tlsFragmentFallbackDelayMillis = 750,
+            logLevel = "debug",
+            latencyTestUrl = "https://example.org/ping"
+        )))
+        assertEquals(1450, config.getJSONArray("inbounds").getJSONObject(0).getInt("mtu"))
+        assertEquals("prefer_ipv6", config.getJSONObject("dns").getString("strategy"))
+        assertEquals("debug", config.getJSONObject("log").getString("level"))
+        assertEquals("https://example.org/ping", config.getJSONArray("outbounds").getJSONObject(3).getString("url"))
+        val outbound = config.getJSONArray("outbounds").getJSONObject(0)
+        val mux = outbound.getJSONObject("multiplex")
+        assertTrue(mux.getBoolean("enabled"))
+        assertEquals("smux", mux.getString("protocol"))
+        assertEquals(6, mux.getInt("max_connections"))
+        val tls = outbound.getJSONObject("tls")
+        assertTrue(tls.getBoolean("fragment"))
+        assertTrue(tls.getBoolean("record_fragment"))
+        assertEquals("750ms", tls.getString("fragment_fallback_delay"))
     }
 
 }

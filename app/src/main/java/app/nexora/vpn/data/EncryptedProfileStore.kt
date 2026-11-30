@@ -189,6 +189,47 @@ class EncryptedProfileStore(private val directory: File) {
         require(snapshot.settings.directDomains.size <= 200 && snapshot.settings.blockedDomains.size <= 200) {
             "Слишком много доменных правил маршрутизации"
         }
+        require(snapshot.settings.latencyTestUrl.length <= 2048) { "URL проверки задержки слишком длинный" }
+        val latencyUri = runCatching { java.net.URI(snapshot.settings.latencyTestUrl) }.getOrNull()
+        require(latencyUri != null && latencyUri.scheme.equals("https", true) && !latencyUri.host.isNullOrBlank() && latencyUri.userInfo == null) {
+            "URL проверки задержки должен быть HTTPS без логина и пароля"
+        }
+        require(snapshot.settings.subscriptionRefreshIntervalMinutes in 15..10080) {
+            "Интервал автообновления должен быть от 15 минут до 7 дней"
+        }
+        require(snapshot.settings.mtu in 1280..9000) { "MTU должен находиться в диапазоне 1280–9000" }
+        require(snapshot.settings.dnsStrategy in setOf("prefer_ipv4", "prefer_ipv6", "ipv4_only", "ipv6_only")) {
+            "Некорректная DNS-стратегия"
+        }
+        require(snapshot.settings.multiplexProtocol in setOf("h2mux", "smux", "yamux")) { "Некорректный протокол мультиплексирования" }
+        require(snapshot.settings.multiplexMaxConnections in 1..32) { "Число соединений мультиплексирования должно быть от 1 до 32" }
+        require(snapshot.settings.tlsFragmentFallbackDelayMillis in 100..5000) { "Задержка фрагментации TLS должна быть от 100 до 5000 мс" }
+        require(snapshot.settings.domainStrategy in setOf("as_is", "ip_if_non_match", "ip_on_demand")) { "Некорректная стратегия доменов" }
+        require(snapshot.settings.logLevel in setOf("trace", "debug", "info", "warn", "error", "fatal", "panic")) { "Некорректный уровень журнала" }
+        require(snapshot.settings.routeRules.size <= 100) { "Можно сохранить не более 100 пользовательских правил" }
+        require(snapshot.settings.remoteRuleSets.size <= 20) { "Можно сохранить не более 20 удалённых rule-set" }
+        require(snapshot.settings.routeRules.map { it.id }.distinct().size == snapshot.settings.routeRules.size) { "Повторяющиеся ID правил маршрутизации" }
+        snapshot.settings.routeRules.forEach { rule ->
+            require(rule.id.isNotBlank() && rule.id.length <= 128) { "Некорректный ID правила маршрутизации" }
+            require(rule.name.isNotBlank() && rule.name.length <= 128) { "Название правила должно содержать от 1 до 128 символов" }
+            require(rule.domains.size <= 50 && rule.ipCidrs.size <= 50) { "В одном правиле допускается не более 50 доменов и IP-сетей" }
+            require((rule.domains + rule.ipCidrs).all { it.isNotBlank() && it.length <= 253 }) { "Некорректное условие правила маршрутизации" }
+            require(rule.network in setOf("all", "tcp", "udp")) { "Некорректный сетевой протокол правила" }
+            require(rule.outbound in setOf("proxy", "direct", "block")) { "Некорректное действие правила" }
+            require(rule.ports.length <= 128) { "Список портов слишком длинный" }
+        }
+        require(snapshot.settings.remoteRuleSets.map { it.id }.distinct().size == snapshot.settings.remoteRuleSets.size) { "Повторяющиеся ID rule-set" }
+        snapshot.settings.remoteRuleSets.forEach { ruleSet ->
+            require(ruleSet.id.isNotBlank() && ruleSet.id.length <= 128) { "Некорректный ID rule-set" }
+            require(ruleSet.tag.matches(Regex("[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}"))) { "Некорректный tag rule-set" }
+            require(ruleSet.url.length <= 2048) { "URL rule-set слишком длинный" }
+            val uri = runCatching { java.net.URI(ruleSet.url) }.getOrNull()
+            require(uri != null && uri.scheme.equals("https", true) && !uri.host.isNullOrBlank() && uri.userInfo == null) {
+                "Удалённый rule-set должен иметь корректный HTTPS URL без учётных данных"
+            }
+            require(ruleSet.format in setOf("binary", "source")) { "Поддерживаются только binary и source rule-set" }
+            require(ruleSet.outbound in setOf("proxy", "direct", "block")) { "Некорректный маршрут rule-set" }
+        }
         require((snapshot.settings.directDomains + snapshot.settings.blockedDomains).all { it.length in 1..253 }) {
             "В настройках маршрутизации найден слишком длинный домен"
         }
@@ -255,8 +296,47 @@ class EncryptedProfileStore(private val directory: File) {
             put("autoPingServers", snapshot.settings.autoPingServers)
             put("serverSortOrder", normalizeStoredServerSortOrder(snapshot.settings.serverSortOrder))
             put("serverPingFilter", normalizeStoredPingFilter(snapshot.settings.serverPingFilter))
+            put("latencyTestUrl", snapshot.settings.latencyTestUrl.take(2048))
+            put("autoRefreshOnLaunch", snapshot.settings.autoRefreshOnLaunch)
+            put("subscriptionRefreshIntervalMinutes", snapshot.settings.subscriptionRefreshIntervalMinutes.coerceIn(15, 10080))
+            put("sniffingEnabled", snapshot.settings.sniffingEnabled)
+            put("mtu", snapshot.settings.mtu.coerceIn(1280, 9000))
+            put("dnsStrategy", snapshot.settings.dnsStrategy)
+            put("preferIpv6", snapshot.settings.preferIpv6)
+            put("multiplexEnabled", snapshot.settings.multiplexEnabled)
+            put("multiplexProtocol", snapshot.settings.multiplexProtocol)
+            put("multiplexMaxConnections", snapshot.settings.multiplexMaxConnections.coerceIn(1, 32))
+            put("tlsRecordFragment", snapshot.settings.tlsRecordFragment)
+            put("tlsFragmentFallbackDelayMillis", snapshot.settings.tlsFragmentFallbackDelayMillis.coerceIn(100, 5000))
+            put("domainStrategy", snapshot.settings.domainStrategy)
+            put("logLevel", snapshot.settings.logLevel)
+            put("autoConnectOnLaunch", snapshot.settings.autoConnectOnLaunch)
+            put("restartOnSettingsChange", snapshot.settings.restartOnSettingsChange)
+            put("showSpeedInNotification", snapshot.settings.showSpeedInNotification)
+            put("scrollLongNames", snapshot.settings.scrollLongNames)
+            put("filterProfilesByNetwork", snapshot.settings.filterProfilesByNetwork)
+            put("useTrafficPreset", snapshot.settings.useTrafficPreset)
+            put("trafficPresetId", snapshot.settings.trafficPresetId.take(64))
+            put("routeRules", JSONArray().apply {
+                snapshot.settings.routeRules.forEach { rule ->
+                    put(JSONObject().apply {
+                        put("id", rule.id); put("name", rule.name)
+                        put("domains", JSONArray(rule.domains.take(50)))
+                        put("ipCidrs", JSONArray(rule.ipCidrs.take(50)))
+                        put("ports", rule.ports); put("network", rule.network); put("outbound", rule.outbound)
+                    })
+                }
+            })
+            put("remoteRuleSets", JSONArray().apply {
+                snapshot.settings.remoteRuleSets.forEach { item ->
+                    put(JSONObject().apply {
+                        put("id", item.id); put("tag", item.tag); put("url", item.url)
+                        put("format", item.format); put("outbound", item.outbound); put("enabled", item.enabled)
+                    })
+                }
+            })
         }
-        root.put("schemaVersion", 5)
+        root.put("schemaVersion", 7)
         root.put("nodes", nodes)
         root.put("subscriptions", subscriptions)
         root.put("settings", settings)
@@ -297,7 +377,7 @@ class EncryptedProfileStore(private val directory: File) {
     private fun decodeSnapshot(raw: String): AppSnapshot {
         val root = JSONObject(raw)
         val schemaVersion = root.optInt("schemaVersion", -1)
-        require(schemaVersion in 1..5) { "Неподдерживаемая версия хранилища" }
+        require(schemaVersion in 1..7) { "Неподдерживаемая версия хранилища" }
         val nodes = mutableListOf<NodeProfile>()
         val nodeArray = root.optJSONArray("nodes") ?: JSONArray()
         for (i in 0 until nodeArray.length()) {
@@ -356,7 +436,63 @@ class EncryptedProfileStore(private val directory: File) {
             autoRefreshSubscriptions = settingsJson.optBoolean("autoRefreshSubscriptions", false),
             autoPingServers = settingsJson.optBoolean("autoPingServers", false),
             serverSortOrder = normalizeStoredServerSortOrder(settingsJson.optString("serverSortOrder", "default")),
-            serverPingFilter = normalizeStoredPingFilter(settingsJson.optString("serverPingFilter", "all"))
+            serverPingFilter = normalizeStoredPingFilter(settingsJson.optString("serverPingFilter", "all")),
+            latencyTestUrl = settingsJson.optString("latencyTestUrl", "https://www.gstatic.com/generate_204")
+                .takeIf { value -> runCatching { java.net.URI(value) }.getOrNull()?.let { it.scheme.equals("https", true) && !it.host.isNullOrBlank() && it.userInfo == null } == true }
+                ?.take(2048) ?: "https://www.gstatic.com/generate_204",
+            autoRefreshOnLaunch = settingsJson.optBoolean("autoRefreshOnLaunch", false),
+            subscriptionRefreshIntervalMinutes = settingsJson.optInt("subscriptionRefreshIntervalMinutes", 1440).coerceIn(15, 10080),
+            sniffingEnabled = settingsJson.optBoolean("sniffingEnabled", true),
+            mtu = settingsJson.optInt("mtu", 1400).coerceIn(1280, 9000),
+            dnsStrategy = settingsJson.optString("dnsStrategy", "prefer_ipv4").takeIf { it in setOf("prefer_ipv4", "prefer_ipv6", "ipv4_only", "ipv6_only") } ?: "prefer_ipv4",
+            preferIpv6 = settingsJson.optBoolean("preferIpv6", false),
+            multiplexEnabled = settingsJson.optBoolean("multiplexEnabled", false),
+            multiplexProtocol = settingsJson.optString("multiplexProtocol", "h2mux").takeIf { it in setOf("h2mux", "smux", "yamux") } ?: "h2mux",
+            multiplexMaxConnections = settingsJson.optInt("multiplexMaxConnections", 4).coerceIn(1, 32),
+            tlsRecordFragment = settingsJson.optBoolean("tlsRecordFragment", false),
+            tlsFragmentFallbackDelayMillis = settingsJson.optInt("tlsFragmentFallbackDelayMillis", 500).coerceIn(100, 5000),
+            domainStrategy = settingsJson.optString("domainStrategy", "as_is").takeIf { it in setOf("as_is", "ip_if_non_match", "ip_on_demand") } ?: "as_is",
+            logLevel = settingsJson.optString("logLevel", "warn").takeIf { it in setOf("trace", "debug", "info", "warn", "error", "fatal", "panic") } ?: "warn",
+            autoConnectOnLaunch = settingsJson.optBoolean("autoConnectOnLaunch", false),
+            restartOnSettingsChange = settingsJson.optBoolean("restartOnSettingsChange", true),
+            showSpeedInNotification = settingsJson.optBoolean("showSpeedInNotification", true),
+            scrollLongNames = settingsJson.optBoolean("scrollLongNames", false),
+            filterProfilesByNetwork = settingsJson.optBoolean("filterProfilesByNetwork", false),
+            useTrafficPreset = settingsJson.optBoolean("useTrafficPreset", false),
+            trafficPresetId = settingsJson.optString("trafficPresetId", "basic").take(64),
+            routeRules = (settingsJson.optJSONArray("routeRules") ?: JSONArray()).let { array ->
+                (0 until minOf(array.length(), 100)).mapNotNull { i ->
+                    val item = array.optJSONObject(i) ?: return@mapNotNull null
+                    val domains = item.optJSONArray("domains") ?: JSONArray()
+                    val ips = item.optJSONArray("ipCidrs") ?: JSONArray()
+                    TrafficRouteRule(
+                        id = item.optString("id").takeIf { it.isNotBlank() } ?: java.util.UUID.randomUUID().toString(),
+                        name = item.optString("name").take(128),
+                        domains = (0 until minOf(domains.length(), 50)).map { domains.optString(it).take(253) },
+                        ipCidrs = (0 until minOf(ips.length(), 50)).map { ips.optString(it).take(253) },
+                        ports = item.optString("ports").take(128),
+                        network = item.optString("network", "all").takeIf { it in setOf("all", "tcp", "udp") } ?: "all",
+                        outbound = item.optString("outbound", "proxy").takeIf { it in setOf("proxy", "direct", "block") } ?: "proxy"
+                    )
+                }
+            },
+            remoteRuleSets = (settingsJson.optJSONArray("remoteRuleSets") ?: JSONArray()).let { array ->
+                (0 until minOf(array.length(), 20)).mapNotNull { i ->
+                    val item = array.optJSONObject(i) ?: return@mapNotNull null
+                    val url = item.optString("url")
+                    val uri = runCatching { java.net.URI(url) }.getOrNull()
+                    if (uri == null || !uri.scheme.equals("https", true) || uri.host.isNullOrBlank() || uri.userInfo != null) return@mapNotNull null
+                    val tag = item.optString("tag")
+                    if (!tag.matches(Regex("[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}"))) return@mapNotNull null
+                    RemoteRuleSet(
+                        id = item.optString("id").takeIf { it.isNotBlank() } ?: java.util.UUID.randomUUID().toString(),
+                        tag = tag, url = url.take(2048),
+                        format = item.optString("format", "binary").takeIf { it in setOf("binary", "source") } ?: "binary",
+                        outbound = item.optString("outbound", "direct").takeIf { it in setOf("proxy", "direct", "block") } ?: "direct",
+                        enabled = item.optBoolean("enabled", true)
+                    )
+                }
+            }
         )
         val selected = root.optString("selectedNodeId").takeUnless { it.isBlank() || it == "null" }
         return AppSnapshot(nodes, subscriptions, settings, selected).also(::validateSnapshot)

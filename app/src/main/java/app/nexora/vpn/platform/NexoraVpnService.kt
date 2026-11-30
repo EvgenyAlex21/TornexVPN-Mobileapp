@@ -61,6 +61,7 @@ class TornexVpnService : VpnService() {
     private var previousTrafficSampleAt = 0L
     private var sessionRxBytes = 0L
     private var sessionTxBytes = 0L
+    @Volatile private var notificationBaseText: String = "Tornex VPN"
 
     override fun onBind(intent: Intent?): IBinder? =
         if (intent?.action == SERVICE_INTERFACE) super.onBind(intent) else null
@@ -474,6 +475,7 @@ class TornexVpnService : VpnService() {
                 .putExtra(EXTRA_TX_BPS, stats.uploadBytesPerSecond.coerceAtLeast(0L))
                 .putExtra(EXTRA_TRAFFIC_SOURCE, SOURCE_LIBBOX)
         )
+        updateTrafficNotification(stats.downloadBytesPerSecond, stats.uploadBytesPerSecond)
     }
 
     private fun publishTraffic(available: Boolean, rxBps: Long, txBps: Long, source: String = SOURCE_UID_ESTIMATE) {
@@ -493,6 +495,27 @@ class TornexVpnService : VpnService() {
                 .putExtra(EXTRA_TX_BPS, txBps)
                 .putExtra(EXTRA_TRAFFIC_SOURCE, if (available) source else SOURCE_NONE)
         )
+        if (available) updateTrafficNotification(rxBps, txBps)
+    }
+
+    private fun updateTrafficNotification(rxBps: Long, txBps: Long) {
+        val preferences = getSharedPreferences(PREFERENCES, MODE_PRIVATE)
+        if (preferences.getString(PREF_STATE, STATE_DISCONNECTED) != STATE_TUN_READY) return
+        val showSpeed = preferences.getBoolean(PREF_SHOW_SPEED_NOTIFICATION, true)
+        val text = if (showSpeed) {
+            "${notificationBaseText} · ↓ ${formatNotificationRate(rxBps)} · ↑ ${formatNotificationRate(txBps)}"
+        } else notificationBaseText
+        runCatching { getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification(text)) }
+            .onFailure { Log.d(TAG, "Unable to refresh VPN notification (${it.javaClass.simpleName})") }
+    }
+
+    private fun formatNotificationRate(value: Long): String {
+        val amount = value.coerceAtLeast(0L).toDouble()
+        return when {
+            amount < 1024.0 -> "${amount.toLong()} B/s"
+            amount < 1024.0 * 1024.0 -> String.format(java.util.Locale.US, "%.1f KB/s", amount / 1024.0)
+            else -> String.format(java.util.Locale.US, "%.1f MB/s", amount / (1024.0 * 1024.0))
+        }
     }
 
     private fun stopTrafficMonitor() {
@@ -553,6 +576,7 @@ class TornexVpnService : VpnService() {
     }
 
     private fun promoteToForeground(text: String) {
+        notificationBaseText = text
         val notification = buildNotification(text)
         if (Build.VERSION.SDK_INT >= 34) {
             try {
@@ -575,7 +599,13 @@ class TornexVpnService : VpnService() {
     }
 
     private fun updateNotification(text: String) {
-        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification(text))
+        notificationBaseText = text
+        val preferences = getSharedPreferences(PREFERENCES, MODE_PRIVATE)
+        val showSpeed = preferences.getBoolean(PREF_SHOW_SPEED_NOTIFICATION, true)
+        val finalText = if (showSpeed && preferences.getString(PREF_STATE, STATE_DISCONNECTED) == STATE_TUN_READY) {
+            "$text · скорость появится после первого замера"
+        } else text
+        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification(finalText))
     }
 
     private fun buildNotification(text: String) = NotificationCompat.Builder(this, CHANNEL_ID)
@@ -668,6 +698,7 @@ class TornexVpnService : VpnService() {
         const val PREF_PID = "service_pid"
         const val PREF_WAS_ACTIVE = "was_active"
         const val PREF_AUTO_RECONNECT = "auto_reconnect"
+        const val PREF_SHOW_SPEED_NOTIFICATION = "show_speed_notification"
         private const val CHANNEL_ID = "Tornex_vpn_status"
         private const val NOTIFICATION_ID = 7301
         private const val TUN_WAIT_SECONDS = 12L

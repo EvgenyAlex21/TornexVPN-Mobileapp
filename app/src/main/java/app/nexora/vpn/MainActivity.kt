@@ -2,11 +2,16 @@ package app.tornex.vpn
 
 import android.Manifest
 import android.content.Intent
+import android.content.ClipboardManager
+import android.content.ClipData
 import android.graphics.Bitmap
 import android.content.Context
 import android.content.BroadcastReceiver
 import android.content.IntentFilter
 import android.net.VpnService
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -100,11 +105,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.tornex.vpn.data.AppSnapshot
 import app.tornex.vpn.data.AppSettings
+import app.tornex.vpn.data.vpnRuntimeConfigChanged
 import app.tornex.vpn.data.EncryptedProfileStore
 import app.tornex.vpn.data.VaultProcessLock
 import app.tornex.vpn.data.SnapshotDelta
 import app.tornex.vpn.data.EncryptedBackup
 import app.tornex.vpn.data.NodeProfile
+import app.tornex.vpn.data.TrafficRouteRule
+import app.tornex.vpn.data.RemoteRuleSet
 import app.tornex.vpn.data.SubscriptionProfile
 import app.tornex.vpn.data.SubscriptionUsage
 import app.tornex.vpn.importer.ProfileParser
@@ -139,6 +147,7 @@ import java.util.UUID
 
 class MainActivity : ComponentActivity() {
     private var pendingImportText by mutableStateOf<String?>(null)
+    private var pendingControlAction by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -147,13 +156,16 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         )
         pendingImportText = extractImportText(intent)
+        pendingControlAction = extractControlAction(intent)
         val store = EncryptedProfileStore(noBackupFilesDir)
         setContent {
             TornexApp(
                 store = store,
                 initialImportText = pendingImportText,
+                initialControlAction = pendingControlAction,
                 onImportIntentConsumed = {
                     pendingImportText = null
+                    pendingControlAction = null
                     setIntent(Intent(this, MainActivity::class.java))
                 }
             )
@@ -164,15 +176,42 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         pendingImportText = extractImportText(intent)
+        pendingControlAction = extractControlAction(intent)
     }
 
     private fun extractImportText(source: Intent?): String? {
         if (source == null) return null
-        return when (source.action) {
+        val raw = when (source.action) {
             Intent.ACTION_SEND -> source.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
             Intent.ACTION_PROCESS_TEXT -> source.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()
-            else -> source.dataString
-        }?.trim()?.takeIf { it.isNotEmpty() }
+            else -> {
+                val uri = source.data
+                if (uri != null && uri.scheme in setOf("v2raytun", "tornex")) {
+                    when (uri.host?.lowercase()) {
+                        "import" -> uri.getQueryParameter("url") ?: uri.getQueryParameter("text") ?: runCatching {
+                            android.net.Uri.decode(uri.encodedPath.orEmpty().removePrefix("/"))
+                        }.getOrNull()
+                        "import-ruleset", "import_ruleset" -> {
+                            val value = uri.getQueryParameter("url") ?: android.net.Uri.decode(uri.encodedPath.orEmpty().removePrefix("/"))
+                            "tornex-rule-set:$value"
+                        }
+                        "import_route", "import-route" -> {
+                            val value = uri.getQueryParameter("base64") ?: android.net.Uri.decode(uri.encodedPath.orEmpty().removePrefix("/"))
+                            "tornex-route:$value"
+                        }
+                        "control" -> null
+                        else -> source.dataString
+                    }
+                } else source.dataString
+            }
+        }
+        return raw?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    private fun extractControlAction(source: Intent?): String? {
+        val uri = source?.data ?: return null
+        if (uri.scheme !in setOf("v2raytun", "tornex") || uri.host != "control") return null
+        return uri.pathSegments.firstOrNull()?.lowercase()?.takeIf { it in setOf("start", "stop", "restart", "update") }
     }
 }
 
@@ -205,19 +244,33 @@ private fun loadLaunchableApps(context: Context): List<LaunchableApp> {
         .sortedBy { it.label.lowercase() }
 }
 
+private fun detectPhysicalNetworkType(context: Context): String {
+    val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return "other"
+    val capabilities = manager.allNetworks.mapNotNull { manager.getNetworkCapabilities(it) }
+        .filter { it.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) && it.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) }
+    return when {
+        capabilities.any { it.hasCapability(NetworkCapabilities.TRANSPORT_WIFI) && it.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) } -> "wifi"
+        capabilities.any { it.hasCapability(NetworkCapabilities.TRANSPORT_CELLULAR) && it.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) } -> "mobile"
+        capabilities.any { it.hasCapability(NetworkCapabilities.TRANSPORT_WIFI) } -> "wifi"
+        capabilities.any { it.hasCapability(NetworkCapabilities.TRANSPORT_CELLULAR) } -> "mobile"
+        else -> "other"
+    }
+}
+
 private enum class BackupDialogMode { EXPORT, IMPORT }
+internal enum class SettingsPage { OVERVIEW, SUBSCRIPTIONS, TRAFFIC, APP, URL_SCHEMES, TRAFFIC_RULES, ROUTE_RULES, GEO_RESOURCES, LOGS }
 
 private enum class Tab(val title: String) {
     HOME("Главная"), SERVERS("Серверы"), ROUTING("Маршруты"), SETTINGS("Настройки")
 }
 
 @Composable
-private fun TornexApp(store: EncryptedProfileStore, initialImportText: String?, onImportIntentConsumed: () -> Unit) {
-    TornexTheme { TornexAppContent(store, initialImportText, onImportIntentConsumed) }
+private fun TornexApp(store: EncryptedProfileStore, initialImportText: String?, initialControlAction: String?, onImportIntentConsumed: () -> Unit) {
+    TornexTheme { TornexAppContent(store, initialImportText, initialControlAction, onImportIntentConsumed) }
 }
 
 @Composable
-private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: String?, onImportIntentConsumed: () -> Unit) {
+private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: String?, initialControlAction: String?, onImportIntentConsumed: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snapshotWriteMutex = remember { VaultProcessLock.mutex }
@@ -226,6 +279,10 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
     var isLoaded by remember { mutableStateOf(false) }
     var vaultAvailable by remember { mutableStateOf(false) }
     var activeTab by remember { mutableStateOf(Tab.HOME) }
+    var settingsPage by remember { mutableStateOf(SettingsPage.OVERVIEW) }
+    var logEntries by remember { mutableStateOf(TornexEventLog.load(context)) }
+    var currentNetworkType by remember(context) { mutableStateOf(detectPhysicalNetworkType(context)) }
+    var pendingBulkAction by remember { mutableStateOf<String?>(null) }
     var showImportDialog by remember { mutableStateOf(false) }
     var showEngineInfo by remember { mutableStateOf(false) }
     var importText by remember { mutableStateOf("") }
@@ -268,10 +325,19 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
     }
     var vpnStatus by remember { mutableStateOf(initialVpnState.state) }
     var vpnMessage by remember { mutableStateOf(initialVpnState.message) }
+    var connectedSinceMillis by remember { mutableStateOf(if (initialVpnState.state == TornexVpnService.STATE_TUN_READY) System.currentTimeMillis() else null) }
+    var clockMillis by remember { mutableStateOf(System.currentTimeMillis()) }
     var pendingVpnConfigFile by remember { mutableStateOf<String?>(null) }
 
     fun notifyUser(text: String) {
+        logEntries = TornexEventLog.append(context, text)
         Toast.makeText(context, text, Toast.LENGTH_LONG).show()
+    }
+
+    fun copyToClipboard(label: String, value: String) {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText(label, value))
+        notifyUser("Скопировано: $label")
     }
 
     fun startVpnService(configFileName: String) {
@@ -363,6 +429,22 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
     }
 
     DisposableEffect(context) {
+        val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val networkCallback = object : ConnectivityManager.NetworkCallback() {
+            private fun refresh() { scope.launch { currentNetworkType = detectPhysicalNetworkType(context) } }
+            override fun onAvailable(network: android.net.Network) = refresh()
+            override fun onLost(network: android.net.Network) = refresh()
+            override fun onCapabilitiesChanged(network: android.net.Network, networkCapabilities: NetworkCapabilities) = refresh()
+        }
+        runCatching {
+            connectivity?.registerNetworkCallback(
+                NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                    .build(),
+                networkCallback
+            )
+        }
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(receivedContext: Context?, intent: Intent?) {
                 when (intent?.action) {
@@ -413,7 +495,10 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
             @Suppress("DEPRECATION")
             context.registerReceiver(receiver, filter)
         }
-        onDispose { runCatching { context.unregisterReceiver(receiver) } }
+        onDispose {
+            runCatching { context.unregisterReceiver(receiver) }
+            runCatching { connectivity?.unregisterNetworkCallback(networkCallback) }
+        }
     }
 
     fun recordProbeResult(nodeId: String, result: app.tornex.vpn.diagnostics.EndpointProbeResult) {
@@ -520,6 +605,58 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
         require(vaultAvailable) { "Хранилище не открыто; импорт заблокирован ради сохранности данных" }
         val trimmed = raw.trim()
         require(trimmed.isNotEmpty()) { "Добавьте ссылку или текст конфигурации" }
+        if (trimmed.startsWith("tornex-rule-set:", ignoreCase = true)) {
+            val url = trimmed.substringAfter(':').trim()
+            val uri = java.net.URI(url)
+            require(uri.scheme.equals("https", true) && !uri.host.isNullOrBlank() && uri.userInfo == null) { "Rule-set должен загружаться по HTTPS" }
+            val tag = "imported-${UUID.randomUUID().toString().take(8)}"
+            val item = RemoteRuleSet(tag = tag, url = url, format = if (url.endsWith(".json", true)) "source" else "binary")
+            val nextSettings = snapshot.settings.copy(remoteRuleSets = (snapshot.settings.remoteRuleSets + item).take(20))
+            RoutingPolicyCompiler.buildRoute(nextSettings, "proxy")
+            commitSnapshot(snapshot.copy(settings = nextSettings))
+            notifyUser("Rule-set добавлен: $tag. Он будет загружен ядром при следующем подключении.")
+            return
+        }
+        if (trimmed.startsWith("tornex-route:", ignoreCase = true)) {
+            val encoded = trimmed.substringAfter(':').trim()
+            val payload = runCatching { android.util.Base64.decode(encoded, android.util.Base64.DEFAULT) }
+                .recoverCatching { android.util.Base64.decode(encoded, android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP) }
+                .getOrElse { throw IllegalArgumentException("Некорректная Base64-маршрутизация") }
+            val routeJson = try { org.json.JSONObject(payload.toString(Charsets.UTF_8)) } finally { payload.fill(0) }
+            val ruleArray = routeJson.optJSONArray("rules") ?: routeJson.optJSONObject("route")?.optJSONArray("rules")
+                ?: throw IllegalArgumentException("В JSON не найден массив route.rules")
+            val imported = buildList {
+                for (i in 0 until minOf(ruleArray.length(), 100)) {
+                    val obj = ruleArray.optJSONObject(i) ?: continue
+                    val domains = mutableListOf<String>()
+                    listOf("domain", "domain_suffix", "domain_keyword", "domain_regex").forEach { key ->
+                        val arr = obj.optJSONArray(key)
+                        if (arr != null) for (j in 0 until arr.length()) {
+                            val value = arr.optString(j)
+                            val prefix = when (key) { "domain" -> "full:"; "domain_keyword" -> "keyword:"; "domain_regex" -> "regexp:"; else -> "" }
+                            if (value.isNotBlank()) domains += prefix + value
+                        }
+                    }
+                    val ips = obj.optJSONArray("ip_cidr")?.let { arr -> (0 until arr.length()).map { arr.optString(it) } }.orEmpty()
+                    val ports = buildList {
+                        obj.optJSONArray("port")?.let { arr -> for (j in 0 until arr.length()) add(arr.optString(j)) }
+                        obj.optJSONArray("port_range")?.let { arr -> for (j in 0 until arr.length()) add(arr.optString(j).replace(':', '-')) }
+                    }.joinToString(",")
+                    val network = obj.optJSONArray("network")?.optString(0)?.takeIf { it in setOf("tcp", "udp") } ?: "all"
+                    val action = obj.optString("action", "route")
+                    val outbound = if (action == "reject") "block" else if (obj.optString("outbound") == "direct") "direct" else "proxy"
+                    if (domains.isNotEmpty() || ips.isNotEmpty() || ports.isNotBlank() || network != "all") {
+                        add(TrafficRouteRule(name = "Импортированное правило ${i + 1}", domains = domains, ipCidrs = ips, ports = ports, network = network, outbound = outbound))
+                    }
+                }
+            }
+            require(imported.isNotEmpty()) { "Не найдено поддерживаемых доменных, IP, портовых или сетевых правил" }
+            val next = snapshot.settings.copy(routeRules = (snapshot.settings.routeRules + imported).take(100))
+            RoutingPolicyCompiler.buildRoute(next.copy(useTrafficPreset = false), "proxy")
+            commitSnapshot(snapshot.copy(settings = next))
+            notifyUser("Импортировано правил маршрутизации: ${imported.size}")
+            return
+        }
         val isSubscription = trimmed.startsWith("https://", ignoreCase = true)
         val subscriptionId = if (isSubscription) UUID.randomUUID().toString() else null
         val fetched = if (isSubscription) {
@@ -545,6 +682,74 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
         )
         commitSnapshot(next)
         notifyUser("Импортировано серверов: ${importedNodes.size}")
+    }
+
+    fun importFromClipboard() {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        val text = runCatching { clipboard?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString() }.getOrNull()?.trim()
+        if (text.isNullOrBlank()) {
+            notifyUser("В буфере обмена нет текста для импорта")
+            return
+        }
+        scope.launch {
+            runCatching { importTextNow(text) }
+                .onSuccess { activeTab = Tab.SERVERS; notifyUser("Импорт из буфера обмена завершён") }
+                .onFailure { notifyUser("Импорт из буфера обмена не выполнен: ${it.message}") }
+        }
+    }
+
+    fun restartVpnService() {
+        val wasActive = vpnStatus == TornexVpnService.STATE_TUN_READY || vpnStatus == TornexVpnService.STATE_STARTING
+        if (!wasActive) {
+            connectVpn()
+            return
+        }
+        disconnectVpn()
+        scope.launch {
+            delay(700)
+            connectVpn()
+        }
+    }
+
+    fun removeDuplicateProfiles() {
+        val unique = linkedMapOf<String, NodeProfile>()
+        val remap = mutableMapOf<String, String>()
+        snapshot.nodes.forEach { node ->
+            val key = node.rawConfig.trim()
+            val first = unique[key]
+            if (first == null) unique[key] = node else remap[node.id] = first.id
+        }
+        val nodes = unique.values.toList()
+        val validIds = nodes.mapTo(HashSet()) { it.id }
+        val subscriptions = snapshot.subscriptions.map { sub ->
+            sub.copy(nodeIds = sub.nodeIds.map { remap[it] ?: it }.filter { it in validIds }.distinct())
+        }
+        saveSnapshot(snapshot.copy(nodes = nodes, subscriptions = subscriptions, selectedNodeId = snapshot.selectedNodeId?.let { remap[it] ?: it }))
+        notifyUser("Удалено дубликатов: ${snapshot.nodes.size - nodes.size}")
+    }
+
+    fun exportAllProfilesToClipboard() {
+        if (snapshot.nodes.isEmpty()) return
+        val content = snapshot.nodes.joinToString("\n\n") { node -> "# ${node.name}\n${node.rawConfig.trim()}" }
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("Tornex VPN profiles", content))
+        notifyUser("Скопировано конфигураций: ${snapshot.nodes.size}. Буфер содержит секретные ключи и пароли.")
+    }
+
+    fun refreshAllSubscriptions() {
+        if (refreshingSubscriptionId != null) return
+        val subscriptions = snapshot.subscriptions.toList()
+        if (subscriptions.isEmpty()) return
+        scope.launch {
+            var succeeded = 0
+            subscriptions.forEach { subscription ->
+                refreshingSubscriptionId = subscription.id
+                runCatching { refreshSubscriptionNow(subscription) }
+                    .onSuccess { succeeded++ }
+            }
+            refreshingSubscriptionId = null
+            notifyUser("Обновление подписок завершено: $succeeded из ${subscriptions.size}")
+        }
     }
 
     fun showNodeQr(node: NodeProfile) {
@@ -615,6 +820,20 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
         commitSnapshot(SubscriptionManager.removeSubscription(snapshot, subscription.id))
     }
 
+    LaunchedEffect(vpnStatus) {
+        if (vpnStatus == TornexVpnService.STATE_TUN_READY) {
+            if (connectedSinceMillis == null) connectedSinceMillis = System.currentTimeMillis()
+        } else {
+            connectedSinceMillis = null
+        }
+    }
+    LaunchedEffect(connectedSinceMillis) {
+        while (connectedSinceMillis != null) {
+            clockMillis = System.currentTimeMillis()
+            delay(1_000)
+        }
+    }
+
     LaunchedEffect(Unit) {
         launchableApps = runCatching { withContext(Dispatchers.IO) { loadLaunchableApps(context) } }
             .getOrElse { emptyList() }
@@ -625,6 +844,14 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
             }
             .onFailure { notifyUser("Хранилище не удалось открыть. Запись заблокирована, данные не сброшены: ${it.message}") }
         isLoaded = true
+    }
+
+    LaunchedEffect(isLoaded, snapshot.settings.showSpeedInNotification) {
+        if (isLoaded) {
+            context.getSharedPreferences(TornexVpnService.PREFERENCES, Context.MODE_PRIVATE).edit()
+                .putBoolean(TornexVpnService.PREF_SHOW_SPEED_NOTIFICATION, snapshot.settings.showSpeedInNotification)
+                .apply()
+        }
     }
 
     LaunchedEffect(
@@ -639,7 +866,8 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                     SubscriptionRefreshScheduler.sync(
                         context = context,
                         enabled = snapshot.settings.autoRefreshSubscriptions,
-                        subscriptionIds = snapshot.subscriptions.map { it.id }
+                        subscriptionIds = snapshot.subscriptions.map { it.id },
+                        intervalMinutes = snapshot.settings.subscriptionRefreshIntervalMinutes
                     )
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -647,6 +875,42 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
             } catch (error: Exception) {
                 notifyUser("Не удалось настроить автообновление подписок: ${error.message}")
             }
+        }
+    }
+
+    var launchRefreshTriggered by remember { mutableStateOf(false) }
+    LaunchedEffect(isLoaded, vaultAvailable, snapshot.settings.autoRefreshOnLaunch) {
+        if (isLoaded && vaultAvailable && snapshot.settings.autoRefreshOnLaunch && !launchRefreshTriggered) {
+            launchRefreshTriggered = true
+            val subscriptionsAtLaunch = snapshot.subscriptions.toList()
+            if (subscriptionsAtLaunch.isNotEmpty()) {
+                subscriptionsAtLaunch.forEach { subscription ->
+                    if (refreshingSubscriptionId == null) {
+                        refreshingSubscriptionId = subscription.id
+                        runCatching { refreshSubscriptionNow(subscription) }
+                        refreshingSubscriptionId = null
+                    }
+                }
+            }
+        }
+    }
+
+    var autoConnectTriggered by remember { mutableStateOf(false) }
+    LaunchedEffect(isLoaded, vaultAvailable, snapshot.settings.autoConnectOnLaunch) {
+        if (isLoaded && vaultAvailable && snapshot.settings.autoConnectOnLaunch && !autoConnectTriggered && snapshot.nodes.isNotEmpty()) {
+            autoConnectTriggered = true
+            connectVpn()
+        }
+    }
+
+    var previousSettingsForRestart by remember { mutableStateOf<app.tornex.vpn.data.AppSettings?>(null) }
+    LaunchedEffect(isLoaded, snapshot.settings) {
+        val previous = previousSettingsForRestart
+        previousSettingsForRestart = snapshot.settings
+        val vpnActive = vpnStatus == TornexVpnService.STATE_TUN_READY
+        if (isLoaded && previous != null && vpnRuntimeConfigChanged(previous, snapshot.settings) && snapshot.settings.restartOnSettingsChange && vpnActive) {
+            delay(650)
+            restartVpnService()
         }
     }
 
@@ -688,6 +952,18 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                 .onFailure { notifyUser("Импорт из внешнего приложения не выполнен: ${it.message}") }
             onImportIntentConsumed()
         }
+    }
+
+    LaunchedEffect(initialControlAction, isLoaded) {
+        val action = initialControlAction?.lowercase() ?: return@LaunchedEffect
+        if (!isLoaded) return@LaunchedEffect
+        when (action) {
+            "start" -> connectVpn()
+            "stop" -> disconnectVpn()
+            "restart" -> restartVpnService()
+            "update" -> refreshAllSubscriptions()
+        }
+        onImportIntentConsumed()
     }
 
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -805,6 +1081,8 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                             traffic = trafficStats,
                             probeSummary = selectedNodeForProbe?.let { probeResults[it.id] },
                             latencyMs = vpnLatencyMs,
+                            connectionDuration = connectedSinceMillis?.let { formatDuration((clockMillis - it).coerceAtLeast(0L)) },
+                            scrollLongNames = snapshot.settings.scrollLongNames,
                             onConnect = {
                                 if (vpnStatus == TornexVpnService.STATE_TUN_READY || vpnStatus == TornexVpnService.STATE_STARTING) disconnectVpn()
                                 else connectVpn()
@@ -855,11 +1133,32 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                             onPingFilterChange = { value ->
                                 saveSnapshot(snapshot.copy(settings = snapshot.settings.copy(serverPingFilter = value)))
                             },
+                            settingsScrollLongNames = snapshot.settings.scrollLongNames,
+                            filterProfilesByNetwork = snapshot.settings.filterProfilesByNetwork,
+                            currentNetworkType = currentNetworkType,
                             onProbe = { startEndpointProbe(it) },
                             onProbeAll = { startAllEndpointProbes() },
                             onImport = { showImportDialog = true },
+                            onImportFile = { filePicker.launch(arrayOf("text/*", "application/json", "application/octet-stream", "application/*")) },
+                            onImportClipboard = { importFromClipboard() },
                             onScanQr = { scanProfileQr() },
-                            onQr = { node -> showNodeQr(node) }
+                            onQr = { node -> showNodeQr(node) },
+                            onManageAction = { action ->
+                                when (action) {
+                                    "restart" -> restartVpnService()
+                                    "delete_all" -> pendingBulkAction = "delete_all"
+                                    "duplicates" -> removeDuplicateProfiles()
+                                    "failed" -> pendingBulkAction = "failed"
+                                    "export_all" -> exportAllProfilesToClipboard()
+                                    "availability", "latency" -> startAllEndpointProbes()
+                                    "sort_ping" -> saveSnapshot(snapshot.copy(settings = snapshot.settings.copy(serverSortOrder = "ping")))
+                                    "clear_tests" -> {
+                                        probeResults = emptyMap(); pingMsByNode = emptyMap()
+                                        notifyUser("Результаты диагностики очищены")
+                                    }
+                                    "refresh_subscriptions" -> refreshAllSubscriptions()
+                                }
+                            }
                         )
                         Tab.ROUTING -> RoutingScreen(
                             settings = snapshot.settings,
@@ -881,38 +1180,59 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                                     .onFailure { notifyUser("Не удалось открыть системные настройки VPN Android") }
                             }
                         )
-                        Tab.SETTINGS -> SettingsScreen(
-                            snapshot = snapshot,
-                            refreshingSubscriptionId = refreshingSubscriptionId,
-                            notificationsAllowed = notificationsAllowed,
-                            onRequestNotifications = { requestNotifications() },
-                            onOpenNotificationSettings = { openNotificationSettings() },
-                            onSettingsChange = { next -> saveSnapshot(snapshot.copy(settings = next)) },
-                            onCreateBackup = {
-                                if (!vaultAvailable) notifyUser("Защищённое хранилище недоступно; создание копии заблокировано")
-                                else {
-                                    backupPassphrase = ""
-                                    backupPassphraseConfirm = ""
-                                    backupDialogMode = BackupDialogMode.EXPORT
-                                }
-                            },
-                            onRestoreBackup = {
-                                if (!vaultAvailable) notifyUser("Защищённое хранилище недоступно; восстановление заблокировано")
-                                else backupImporter.launch(arrayOf("application/vnd.tornex.backup", "application/octet-stream", "application/*"))
-                            },
-                            onDeleteSubscription = { subscriptionPendingDelete = it },
-                            onRefreshSubscription = { subscription ->
-                                if (refreshingSubscriptionId == null) {
-                                    refreshingSubscriptionId = subscription.id
-                                    scope.launch {
-                                        runCatching { refreshSubscriptionNow(subscription) }
-                                            .onSuccess { count -> notifyUser("Подписка обновлена. Серверов: $count") }
-                                            .onFailure { error -> notifyUser("Не удалось обновить подписку: ${error.message}") }
-                                        refreshingSubscriptionId = null
+                        Tab.SETTINGS -> when (settingsPage) {
+                            SettingsPage.OVERVIEW -> SettingsScreen(
+                                snapshot = snapshot,
+                                refreshingSubscriptionId = refreshingSubscriptionId,
+                                notificationsAllowed = notificationsAllowed,
+                                onRequestNotifications = { requestNotifications() },
+                                onOpenNotificationSettings = { openNotificationSettings() },
+                                onSettingsChange = { next -> saveSnapshot(snapshot.copy(settings = next)) },
+                                onCreateBackup = {
+                                    if (!vaultAvailable) notifyUser("Защищённое хранилище недоступно; создание копии заблокировано")
+                                    else {
+                                        backupPassphrase = ""
+                                        backupPassphraseConfirm = ""
+                                        backupDialogMode = BackupDialogMode.EXPORT
                                     }
+                                },
+                                onRestoreBackup = {
+                                    if (!vaultAvailable) notifyUser("Защищённое хранилище недоступно; восстановление заблокировано")
+                                    else backupImporter.launch(arrayOf("application/vnd.tornex.backup", "application/octet-stream", "application/*"))
+                                },
+                                onDeleteSubscription = { subscriptionPendingDelete = it },
+                                onRefreshSubscription = { subscription ->
+                                    if (refreshingSubscriptionId == null) {
+                                        refreshingSubscriptionId = subscription.id
+                                        scope.launch {
+                                            runCatching { refreshSubscriptionNow(subscription) }
+                                                .onSuccess { count -> notifyUser("Подписка обновлена. Серверов: $count") }
+                                                .onFailure { error -> notifyUser("Не удалось обновить подписку: ${error.message}") }
+                                            refreshingSubscriptionId = null
+                                        }
+                                    }
+                                },
+                                onOpenPage = { settingsPage = it }
+                            )
+                            SettingsPage.SUBSCRIPTIONS -> SubscriptionSettingsPage(snapshot.settings, { saveSnapshot(snapshot.copy(settings = it)) }) { settingsPage = SettingsPage.OVERVIEW }
+                            SettingsPage.TRAFFIC -> TrafficSettingsPage(snapshot.settings, { saveSnapshot(snapshot.copy(settings = it)) }) { settingsPage = SettingsPage.OVERVIEW }
+                            SettingsPage.APP -> AppPreferencesPage(
+                                snapshot.settings,
+                                { saveSnapshot(snapshot.copy(settings = it)) },
+                                onOpenAppDetails = {
+                                    runCatching {
+                                        context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:${context.packageName}")))
+                                    }.onFailure { notifyUser("Не удалось открыть сведения о приложении") }
                                 }
-                            }
-                        )
+                            ) { settingsPage = SettingsPage.OVERVIEW }
+                            SettingsPage.URL_SCHEMES -> UrlSchemesPage({ settingsPage = SettingsPage.OVERVIEW }, ::copyToClipboard)
+                            SettingsPage.TRAFFIC_RULES -> TrafficPresetsPage(snapshot.settings, { saveSnapshot(snapshot.copy(settings = it)) }) { settingsPage = SettingsPage.OVERVIEW }
+                            SettingsPage.ROUTE_RULES -> RouteRulesPage(snapshot.settings, { saveSnapshot(snapshot.copy(settings = it)) }) { settingsPage = SettingsPage.OVERVIEW }
+                            SettingsPage.GEO_RESOURCES -> GeoResourcesPage(snapshot.settings, { saveSnapshot(snapshot.copy(settings = it)) }) { settingsPage = SettingsPage.OVERVIEW }
+                            SettingsPage.LOGS -> LogsPage(snapshot.settings, logEntries, {
+                                TornexEventLog.clear(context); logEntries = emptyList(); Toast.makeText(context, "Журнал очищен", Toast.LENGTH_SHORT).show()
+                            }) { settingsPage = SettingsPage.OVERVIEW }
+                        }
                     }
             if (!isLoaded) {
                 Box(Modifier.fillMaxSize().background(Nx.Bg.copy(alpha = 0.85f)), contentAlignment = Alignment.Center) {
@@ -1170,6 +1490,48 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
             dismissButton = { TextButton(onClick = { subscriptionPendingDelete = null }) { Text("Отмена") } }
         )
     }
+
+    pendingBulkAction?.let { action ->
+        val title = if (action == "delete_all") "Удалить все конфигурации?" else "Удалить нерабочие конфигурации?"
+        val affected = if (action == "delete_all") snapshot.nodes.size else snapshot.nodes.count { node ->
+            probeResults[node.id]?.contains("Ошибка", ignoreCase = true) == true || probeResults[node.id]?.contains("недоступ", ignoreCase = true) == true
+        }
+        AlertDialog(
+            onDismissRequest = { pendingBulkAction = null },
+            title = { Text(title) },
+            text = { Text("Будет удалено конфигураций: $affected. Это действие изменит зашифрованное локальное хранилище.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingBulkAction = null
+                    if (action == "delete_all") {
+                        saveSnapshot(AppSnapshot(settings = snapshot.settings))
+                        probeResults = emptyMap(); pingMsByNode = emptyMap()
+                        notifyUser("Все конфигурации и подписки удалены")
+                    } else {
+                        val removedIds = snapshot.nodes.filter { node ->
+                            probeResults[node.id]?.contains("Ошибка", ignoreCase = true) == true || probeResults[node.id]?.contains("недоступ", ignoreCase = true) == true
+                        }.map { it.id }.toSet()
+                        val nodes = snapshot.nodes.filterNot { it.id in removedIds }
+                        val subscriptions = snapshot.subscriptions.map { sub -> sub.copy(nodeIds = sub.nodeIds.filterNot { it in removedIds }) }
+                            .filter { it.nodeIds.isNotEmpty() }
+                        val selected = snapshot.selectedNodeId?.takeIf { it !in removedIds } ?: nodes.firstOrNull()?.id
+                        saveSnapshot(snapshot.copy(nodes = nodes, subscriptions = subscriptions, selectedNodeId = selected))
+                        probeResults = probeResults - removedIds; pingMsByNode = pingMsByNode - removedIds
+                        notifyUser("Удалено нерабочих конфигураций: ${removedIds.size}")
+                    }
+                }) { Text("Удалить", color = Nx.Red) }
+            },
+            dismissButton = { TextButton(onClick = { pendingBulkAction = null }) { Text("Отмена") } }
+        )
+    }
+}
+
+internal fun formatDuration(milliseconds: Long): String {
+    val seconds = milliseconds / 1000L
+    val hours = seconds / 3600L
+    val minutes = (seconds % 3600L) / 60L
+    val remaining = seconds % 60L
+    return String.format(java.util.Locale.getDefault(), "%02d:%02d:%02d", hours, minutes, remaining)
 }
 
 internal fun formatBytes(value: Long): String {

@@ -1,6 +1,7 @@
 package app.tornex.vpn
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -81,6 +82,7 @@ private fun ProtocolBadge(protocol: String, size: Int = 44) {
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 internal fun HomeScreen(
     snapshot: AppSnapshot,
@@ -92,6 +94,8 @@ internal fun HomeScreen(
     traffic: TrafficUiState,
     probeSummary: String?,
     latencyMs: Long?,
+    connectionDuration: String?,
+    scrollLongNames: Boolean,
     onConnect: () -> Unit,
     onExportSelected: () -> Unit
 ) {
@@ -127,6 +131,10 @@ internal fun HomeScreen(
         }
         item {
             Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(top = 4.dp)) {
+                if (connected && connectionDuration != null) {
+                    Text("Время подключения", color = Nx.Muted, fontSize = 12.sp)
+                    Text(connectionDuration, color = Nx.Text, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 3.sp, modifier = Modifier.padding(bottom = 10.dp))
+                }
                 PowerButton(connected = connected, starting = starting, failed = failed, onClick = onConnect)
                 Text(
                     when { connected -> "Подключено"; starting -> "Подключение…"; failed -> "Не удалось подключиться"; else -> "Не подключено" },
@@ -165,7 +173,11 @@ internal fun HomeScreen(
                         ProtocolBadge(selected.protocol)
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(selected.name, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = Nx.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                selected.name, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = Nx.Text,
+                                maxLines = 1, overflow = if (scrollLongNames) TextOverflow.Clip else TextOverflow.Ellipsis,
+                                modifier = if (scrollLongNames) Modifier.basicMarquee() else Modifier
+                            )
                             Text(selected.endpointLabel(), fontSize = 12.sp, color = Nx.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         if (connected && latencyMs != null) NxPill("$latencyMs мс", Nx.Green)
@@ -256,6 +268,7 @@ private fun EmptyServerCard(onImport: () -> Unit, onImportFile: () -> Unit) {
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 internal fun ServersScreen(
     snapshot: AppSnapshot,
@@ -273,16 +286,25 @@ internal fun ServersScreen(
     onSortModeChange: (String) -> Unit,
     pingFilter: String,
     onPingFilterChange: (String) -> Unit,
+    settingsScrollLongNames: Boolean,
+    filterProfilesByNetwork: Boolean,
+    currentNetworkType: String,
     onProbe: (NodeProfile) -> Unit,
     onProbeAll: () -> Unit,
     onImport: () -> Unit,
+    onImportFile: () -> Unit,
+    onImportClipboard: () -> Unit,
     onScanQr: () -> Unit,
-    onQr: (NodeProfile) -> Unit
+    onQr: (NodeProfile) -> Unit,
+    onManageAction: (String) -> Unit
 ) {
     val queryFiltered = snapshot.nodes.filter {
         it.name.contains(query, true) || it.host.contains(query, true) || it.protocol.contains(query, true)
     }
-    val filtered = queryFiltered.filter { node ->
+    val networkFiltered = queryFiltered.filter { node ->
+        !filterProfilesByNetwork || matchesCurrentNetworkProfile(node.name, currentNetworkType)
+    }
+    val filtered = networkFiltered.filter { node ->
         val ping = pingMsByNode[node.id]
         when (pingFilter) {
             "fast" -> ping != null && ping <= 100L
@@ -307,6 +329,7 @@ internal fun ServersScreen(
     val knownSubscriptionIds = snapshot.subscriptions.map { it.id }.toSet()
     val standalone = filtered.filter { it.subscriptionId == null || it.subscriptionId !in knownSubscriptionIds }.sortedWith(order)
     val measured = snapshot.nodes.count { it.id in pingMsByNode }
+    var managementMenuExpanded by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -314,11 +337,48 @@ internal fun ServersScreen(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
-            NxScreenTitle("Серверы", "${snapshot.nodes.size} серверов · ${snapshot.subscriptions.size} подписок · замеров: $measured")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Серверы", color = Nx.Text, fontSize = 25.sp, fontWeight = FontWeight.Bold)
+                    Text("${snapshot.nodes.size} серверов · ${snapshot.subscriptions.size} подписок · замеров: $measured", color = Nx.Muted, fontSize = 11.sp)
+                }
+                Box {
+                    IconButton(onClick = { managementMenuExpanded = true }) {
+                        Icon(Icons.Default.MoreVert, contentDescription = "Управление конфигурациями", tint = Nx.Text)
+                    }
+                    DropdownMenu(expanded = managementMenuExpanded, onDismissRequest = { managementMenuExpanded = false }) {
+                        val actions = listOf(
+                            "restart" to "Перезапуск службы",
+                            "delete_all" to "Удалить все конфигурации",
+                            "duplicates" to "Удалить дубликаты конфигов",
+                            "failed" to "Удалить нерабочие конфиги",
+                            "export_all" to "Экспорт всех конфигов в буфер обмена",
+                            "availability" to "Проверка доступности конфигов",
+                            "latency" to "Время отклика конфигов",
+                            "sort_ping" to "Сортировка по результатам теста",
+                            "clear_tests" to "Очистить результаты теста",
+                            "refresh_subscriptions" to "Обновить подписки"
+                        )
+                        actions.forEach { (key, title) ->
+                            DropdownMenuItem(
+                                text = { Text(title, fontSize = 13.sp) },
+                                onClick = { managementMenuExpanded = false; onManageAction(key) },
+                                enabled = when (key) {
+                                    "delete_all", "duplicates", "failed", "export_all", "availability", "latency", "sort_ping", "clear_tests" -> snapshot.nodes.isNotEmpty()
+                                    "refresh_subscriptions" -> snapshot.subscriptions.isNotEmpty()
+                                    else -> true
+                                }
+                            )
+                        }
+                    }
+                }
+            }
         }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 NxPrimaryButton("Добавить", onImport, Modifier.weight(1f), icon = Icons.Default.Add)
+                NxGhostButton("Файл", onImportFile, Modifier.weight(1f), icon = Icons.Default.FolderOpen)
+                NxGhostButton("Буфер", onImportClipboard, Modifier.weight(1f), icon = Icons.Default.FolderOpen)
                 NxGhostButton("QR", onScanQr, Modifier.weight(1f), icon = Icons.Default.QrCodeScanner)
             }
         }
@@ -378,6 +438,7 @@ internal fun ServersScreen(
                         when {
                             snapshot.nodes.isEmpty() -> "Серверов ещё нет"
                             queryFiltered.isEmpty() -> "Ничего не найдено"
+                            networkFiltered.isEmpty() -> "Нет конфигураций для текущей сети ($currentNetworkType)"
                             else -> "Нет серверов с таким результатом ping"
                         },
                         fontWeight = FontWeight.SemiBold, color = Nx.Text
@@ -401,7 +462,7 @@ internal fun ServersScreen(
                     node, node.id == snapshot.selectedNodeId,
                     { onSelect(node) }, { onFavorite(node) }, { onDelete(node) },
                     node.id in probingNodeIds, probeResults[node.id], pingMsByNode[node.id],
-                    { onProbe(node) }, { onQr(node) }
+                    { onProbe(node) }, { onQr(node) }, settingsScrollLongNames
                 )
             }
         }
@@ -412,7 +473,7 @@ internal fun ServersScreen(
                     node, node.id == snapshot.selectedNodeId,
                     { onSelect(node) }, { onFavorite(node) }, { onDelete(node) },
                     node.id in probingNodeIds, probeResults[node.id], pingMsByNode[node.id],
-                    { onProbe(node) }, { onQr(node) }
+                    { onProbe(node) }, { onQr(node) }, settingsScrollLongNames
                 )
             }
         }
@@ -430,7 +491,8 @@ private fun ServerRow(
     probeSummary: String?,
     pingMs: Long?,
     onProbe: () -> Unit,
-    onQr: () -> Unit
+    onQr: () -> Unit,
+    scrollLongNames: Boolean
 ) {
     var menu by remember { mutableStateOf(false) }
     NxCard(
@@ -444,7 +506,11 @@ private fun ServerRow(
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(node.name, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = Nx.Text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    Text(
+                        node.name, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = Nx.Text,
+                        maxLines = 1, overflow = if (scrollLongNames) TextOverflow.Clip else TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false).then(if (scrollLongNames) Modifier.basicMarquee() else Modifier)
+                    )
                     if (selected) {
                         Spacer(Modifier.width(6.dp))
                         Icon(Icons.Default.CheckCircle, null, tint = Nx.Violet, modifier = Modifier.size(16.dp))

@@ -118,4 +118,82 @@ class RoutingPolicyCompilerTest {
         assertEquals("sniff", route.getJSONArray("rules").getJSONObject(0).getString("action"))
     }
 
+    @Test
+    fun customRulesCompileDomainIpPortNetworkAndActions() {
+        val settings = AppSettings(
+            bypassLan = false,
+            sniffingEnabled = true,
+            routeRules = listOf(
+                app.tornex.vpn.data.TrafficRouteRule(
+                    name = "UDP media",
+                    domains = listOf("full:media.example", "keyword:cdn", "regexp:^edge\\.example$"),
+                    ipCidrs = listOf("203.0.113.0/24"),
+                    ports = "443,1000-2000",
+                    network = "udp",
+                    outbound = "block"
+                )
+            )
+        )
+        val rules = RoutingPolicyCompiler.buildRoute(settings, "proxy").getJSONArray("rules")
+        assertEquals("sniff", rules.getJSONObject(0).getString("action"))
+        val rule = rules.getJSONObject(1)
+        assertEquals("reject", rule.getString("action"))
+        assertEquals("media.example", rule.getJSONArray("domain").getString(0))
+        assertEquals("cdn", rule.getJSONArray("domain_keyword").getString(0))
+        assertEquals("203.0.113.0/24", rule.getJSONArray("ip_cidr").getString(0))
+        assertEquals(443, rule.getJSONArray("port").getInt(0))
+        assertEquals("1000:2000", rule.getJSONArray("port_range").getString(0))
+        assertEquals("udp", rule.getJSONArray("network").getString(0))
+    }
+
+    @Test
+    fun remoteRuleSetsAreDeclaredAndMappedToTheirSelectedOutbound() {
+        val settings = AppSettings(
+            bypassLan = false,
+            remoteRuleSets = listOf(
+                app.tornex.vpn.data.RemoteRuleSet(
+                    tag = "block-list", url = "https://rules.example/block.srs", format = "binary", outbound = "block"
+                )
+            )
+        )
+        val route = RoutingPolicyCompiler.buildRoute(settings, "proxy")
+        val declared = route.getJSONArray("rule_set").getJSONObject(0)
+        assertEquals("remote", declared.getString("type"))
+        assertEquals("block-list", declared.getString("tag"))
+        assertEquals("binary", declared.getString("format"))
+        assertEquals("https://rules.example/block.srs", declared.getString("url"))
+        val rule = route.getJSONArray("rules").getJSONObject(0)
+        assertEquals("block-list", rule.getJSONArray("rule_set").getString(0))
+        assertEquals("reject", rule.getString("action"))
+    }
+
+    @Test
+    fun builtInTrafficPresetsGenerateActualRouteRules() {
+        val route = RoutingPolicyCompiler.buildRoute(
+            AppSettings(bypassLan = false, useTrafficPreset = true, trafficPresetId = "ru_direct"),
+            "proxy"
+        )
+        val rules = route.getJSONArray("rules")
+        assertEquals("sniff", rules.getJSONObject(0).getString("action"))
+        assertEquals("route", rules.getJSONObject(1).getString("action"))
+        assertTrue(rules.getJSONObject(1).has("domain_regex"))
+        assertEquals("direct", rules.getJSONObject(1).getString("outbound"))
+    }
+
+    @Test
+    fun ipStrategyEmitsResolveActionBeforeIpRules() {
+        val route = RoutingPolicyCompiler.buildRoute(
+            AppSettings(
+                bypassLan = false,
+                domainStrategy = "ip_on_demand",
+                routeRules = listOf(app.tornex.vpn.data.TrafficRouteRule(
+                    name = "Network", ipCidrs = listOf("198.51.100.0/24"), outbound = "direct"
+                ))
+            ),
+            "proxy"
+        )
+        assertEquals("resolve", route.getJSONArray("rules").getJSONObject(0).getString("action"))
+        assertEquals("route", route.getJSONArray("rules").getJSONObject(1).getString("action"))
+    }
+
 }

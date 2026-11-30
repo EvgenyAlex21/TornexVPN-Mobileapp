@@ -210,20 +210,112 @@ internal fun SettingsScreen(
     onCreateBackup: () -> Unit,
     onRestoreBackup: () -> Unit,
     onDeleteSubscription: (SubscriptionProfile) -> Unit,
-    onRefreshSubscription: (SubscriptionProfile) -> Unit
+    onRefreshSubscription: (SubscriptionProfile) -> Unit,
+    onOpenPage: (SettingsPage) -> Unit
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 130.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item { NxScreenTitle("Настройки", "Подписки, резервные копии и приватность") }
+        item { NxScreenTitle("Настройки", "Подписки, трафик, ядро и интерфейс") }
+        item {
+            NxSectionLabel("Параметры")
+        }
+        item {
+            NxCard(onClick = { onOpenPage(SettingsPage.SUBSCRIPTIONS) }) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Настройки подписок", fontWeight = FontWeight.SemiBold, color = Nx.Text)
+                        Text("Автообновление, интервал, обновление при запуске", fontSize = 12.sp, color = Nx.Muted)
+                    }
+                    Text("›", color = Nx.Violet, fontSize = 24.sp)
+                }
+            }
+        }
+        item {
+            NxCard(onClick = { onOpenPage(SettingsPage.TRAFFIC) }) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Настройки трафика и ядра", fontWeight = FontWeight.SemiBold, color = Nx.Text)
+                        Text("DNS, анализ пакетов, MTU, мультиплексирование, TLS", fontSize = 12.sp, color = Nx.Muted)
+                    }
+                    Text("›", color = Nx.Violet, fontSize = 24.sp)
+                }
+            }
+        }
+        item {
+            NxCard(onClick = { onOpenPage(SettingsPage.APP) }) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Настройки приложения", fontWeight = FontWeight.SemiBold, color = Nx.Text)
+                        Text("Автоподключение, поведение, журнал и уведомления", fontSize = 12.sp, color = Nx.Muted)
+                    }
+                    Text("›", color = Nx.Violet, fontSize = 24.sp)
+                }
+            }
+        }
+        item {
+            NxCard(onClick = { onOpenPage(SettingsPage.URL_SCHEMES) }) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Схемы URL и команды", fontWeight = FontWeight.SemiBold, color = Nx.Text)
+                        Text("Импорт конфигов и ссылки управления Tornex/v2rayTun", fontSize = 12.sp, color = Nx.Muted)
+                    }
+                    Text("›", color = Nx.Violet, fontSize = 24.sp)
+                }
+            }
+        }
+        item {
+            NxCard(onClick = { onOpenPage(SettingsPage.TRAFFIC_RULES) }) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Правила трафика", fontWeight = FontWeight.SemiBold, color = Nx.Text)
+                        Text("Пресеты маршрутизации и встроенные политики", fontSize = 12.sp, color = Nx.Muted)
+                    }
+                    Text("›", color = Nx.Violet, fontSize = 24.sp)
+                }
+            }
+        }
+        item {
+            NxCard(onClick = { onOpenPage(SettingsPage.ROUTE_RULES) }) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Пользовательские правила маршрутизации", fontWeight = FontWeight.SemiBold, color = Nx.Text)
+                        Text("Домены, IP/CIDR, порты, TCP/UDP и действие", fontSize = 12.sp, color = Nx.Muted)
+                    }
+                    Text("›", color = Nx.Violet, fontSize = 24.sp)
+                }
+            }
+        }
+        item {
+            NxCard(onClick = { onOpenPage(SettingsPage.GEO_RESOURCES) }) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Rule-set / георесурсы", fontWeight = FontWeight.SemiBold, color = Nx.Text)
+                        Text("Удалённые HTTPS-списки sing-box SRS", fontSize = 12.sp, color = Nx.Muted)
+                    }
+                    Text("›", color = Nx.Violet, fontSize = 24.sp)
+                }
+            }
+        }
+        item {
+            NxCard(onClick = { onOpenPage(SettingsPage.LOGS) }) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Журнал и диагностика", fontWeight = FontWeight.SemiBold, color = Nx.Text)
+                        Text("Уровень логирования ядра и события приложения", fontSize = 12.sp, color = Nx.Muted)
+                    }
+                    Text("›", color = Nx.Violet, fontSize = 24.sp)
+                }
+            }
+        }
         item { NxSectionLabel("Подписки") }
         item {
             NxCard {
                 NxSwitchRow(
                     "Автообновление",
-                    if (snapshot.settings.autoRefreshSubscriptions) "Раз в сутки при сети и неразряженной батарее" else "Выключено — обновляйте вручную",
+                    if (snapshot.settings.autoRefreshSubscriptions) "Каждые ${snapshot.settings.subscriptionRefreshIntervalMinutes} мин при сети и неразряженной батарее" else "Выключено — обновляйте вручную",
                     snapshot.settings.autoRefreshSubscriptions,
                     onChange = { onSettingsChange(snapshot.settings.copy(autoRefreshSubscriptions = it)) },
                     enabled = snapshot.subscriptions.isNotEmpty()

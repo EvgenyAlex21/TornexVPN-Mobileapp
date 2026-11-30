@@ -86,4 +86,62 @@ class SnapshotDeltaTest {
         assertTrue(result.subscriptions.isEmpty())
         assertFalse(result.nodes.any { it.subscriptionId == "sub-1" })
     }
+    @Test
+    fun newTrafficAndRoutingSettingsSurviveConcurrentBackgroundChanges() {
+        val base = AppSnapshot(settings = AppSettings())
+        val addedRule = TrafficRouteRule(
+            id = "rule-1", name = "Local bank", domains = listOf("bank.example"),
+            ports = "443", network = "tcp", outbound = "direct"
+        )
+        val ruleSet = RemoteRuleSet(
+            id = "rules-1", tag = "geo-local", url = "https://rules.example/geo-local.srs",
+            format = "binary", outbound = "block"
+        )
+        val edited = base.copy(settings = base.settings.copy(
+            mtu = 1450,
+            dnsStrategy = "prefer_ipv6",
+            multiplexEnabled = true,
+            multiplexProtocol = "smux",
+            tlsRecordFragment = true,
+            routeRules = listOf(addedRule),
+            remoteRuleSets = listOf(ruleSet),
+            trafficPresetId = "tracker_block",
+            useTrafficPreset = true,
+            subscriptionRefreshIntervalMinutes = 720
+        ))
+        val latest = base.copy(settings = base.settings.copy(
+            autoPingServers = true,
+            logLevel = "debug",
+            showSpeedInNotification = false
+        ))
+
+        val result = SnapshotDelta.rebase(base, edited, latest)
+
+        assertEquals(1450, result.settings.mtu)
+        assertEquals("prefer_ipv6", result.settings.dnsStrategy)
+        assertTrue(result.settings.multiplexEnabled)
+        assertEquals("smux", result.settings.multiplexProtocol)
+        assertTrue(result.settings.tlsRecordFragment)
+        assertEquals(listOf(addedRule), result.settings.routeRules)
+        assertEquals(listOf(ruleSet), result.settings.remoteRuleSets)
+        assertEquals("tracker_block", result.settings.trafficPresetId)
+        assertTrue(result.settings.useTrafficPreset)
+        assertEquals(720, result.settings.subscriptionRefreshIntervalMinutes)
+        assertTrue(result.settings.autoPingServers)
+        assertEquals("debug", result.settings.logLevel)
+        assertFalse(result.settings.showSpeedInNotification)
+    }
+
+
+
+    @Test
+    fun presentationOnlySettingsDoNotRequireVpnRestartButCoreSettingsDo() {
+        val base = AppSettings()
+        assertFalse(vpnRuntimeConfigChanged(base, base.copy(serverSortOrder = "ping")))
+        assertFalse(vpnRuntimeConfigChanged(base, base.copy(filterProfilesByNetwork = true)))
+        assertFalse(vpnRuntimeConfigChanged(base, base.copy(showSpeedInNotification = false)))
+        assertTrue(vpnRuntimeConfigChanged(base, base.copy(mtu = 1460)))
+        assertTrue(vpnRuntimeConfigChanged(base, base.copy(latencyTestUrl = "https://example.org/ping")))
+        assertTrue(vpnRuntimeConfigChanged(base, base.copy(routeRules = listOf(TrafficRouteRule(name = "route", domains = listOf("example.org"))))))
+    }
 }
