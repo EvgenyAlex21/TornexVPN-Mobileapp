@@ -1,10 +1,13 @@
 package app.tornex.vpn
 
 import android.Manifest
+import android.app.StatusBarManager
 import android.content.Intent
+import android.content.ComponentName
 import android.content.ClipboardManager
 import android.content.ClipData
 import android.graphics.Bitmap
+import android.graphics.drawable.Icon
 import android.content.Context
 import android.content.BroadcastReceiver
 import android.content.IntentFilter
@@ -132,6 +135,7 @@ import app.tornex.vpn.importer.SubscriptionFetcher
 import app.tornex.vpn.subscription.SubscriptionManager
 import app.tornex.vpn.subscription.SubscriptionRefreshScheduler
 import app.tornex.vpn.platform.TornexVpnService
+import app.tornex.vpn.platform.TornexQuickSettingsTileService
 import app.tornex.vpn.platform.VpnRuntimeStatus
 import app.tornex.vpn.platform.VpnConfigFile
 import kotlinx.coroutines.Dispatchers
@@ -187,20 +191,47 @@ class MainActivity : ComponentActivity() {
             Intent.ACTION_PROCESS_TEXT -> source.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()
             else -> {
                 val uri = source.data
-                if (uri != null && uri.scheme in setOf("v2raytun", "tornex")) {
-                    when (uri.host?.lowercase()) {
-                        "import" -> uri.getQueryParameter("url") ?: uri.getQueryParameter("text") ?: runCatching {
+                if (uri != null && uri.scheme in setOf("v2raytun", "tornex", "incy")) {
+                    val host = uri.host?.lowercase()
+                    when {
+                        uri.scheme.equals("incy", true) && host == "import" -> {
+                            val encoded = uri.getQueryParameter("base64")
+                                ?: uri.encodedPath.orEmpty().removePrefix("/").takeIf { it.isNotBlank() }?.let(android.net.Uri::decode)
+                                ?: uri.getQueryParameter("text")
+                                ?: uri.getQueryParameter("url")
+                            decodeIncyPayload(encoded) ?: source.dataString
+                        }
+                        uri.scheme.equals("incy", true) && host == "add" -> {
+                            val value = uri.getQueryParameter("url")
+                                ?: uri.encodedPath.orEmpty().removePrefix("/").takeIf { it.isNotBlank() }?.let(android.net.Uri::decode)
+                            value?.takeIf { it.startsWith("https://", true) } ?: source.dataString
+                        }
+                        uri.scheme.equals("incy", true) && host == "routing" -> {
+                            val routeAction = uri.pathSegments.firstOrNull()?.lowercase()
+                            if (routeAction in setOf("add", "onadd")) {
+                                // Keep embedded '/' characters: standard Base64 may contain them.
+                                val encoded = uri.getQueryParameter("base64")
+                                    ?: uri.encodedPath.orEmpty().removePrefix("/").substringAfter('/', "").takeIf { it.isNotBlank() }?.let(android.net.Uri::decode)
+                                decodeIncyPayload(encoded)?.let { payload ->
+                                    val normalized = payload.trim()
+                                    if (normalized.startsWith("{", true) || normalized.startsWith("[", true)) {
+                                        "tornex-route:${android.util.Base64.encodeToString(normalized.toByteArray(Charsets.UTF_8), android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP)}"
+                                    } else "tornex-route:$encoded"
+                                }
+                            } else null
+                        }
+                        host == "import" -> uri.getQueryParameter("url") ?: uri.getQueryParameter("text") ?: runCatching {
                             android.net.Uri.decode(uri.encodedPath.orEmpty().removePrefix("/"))
                         }.getOrNull()
-                        "import-ruleset", "import_ruleset" -> {
+                        host in setOf("import-ruleset", "import_ruleset") -> {
                             val value = uri.getQueryParameter("url") ?: android.net.Uri.decode(uri.encodedPath.orEmpty().removePrefix("/"))
                             "tornex-rule-set:$value"
                         }
-                        "import_route", "import-route" -> {
+                        host in setOf("import_route", "import-route") -> {
                             val value = uri.getQueryParameter("base64") ?: android.net.Uri.decode(uri.encodedPath.orEmpty().removePrefix("/"))
                             "tornex-route:$value"
                         }
-                        "control" -> null
+                        host == "control" || (uri.scheme.equals("incy", true) && host in setOf("connect", "open", "disconnect", "close", "toggle")) -> null
                         else -> source.dataString
                     }
                 } else source.dataString
@@ -211,8 +242,44 @@ class MainActivity : ComponentActivity() {
 
     private fun extractControlAction(source: Intent?): String? {
         val uri = source?.data ?: return null
-        if (uri.scheme !in setOf("v2raytun", "tornex") || uri.host != "control") return null
+        val scheme = uri.scheme?.lowercase()
+        val host = uri.host?.lowercase()
+        if (scheme == "incy") {
+            return when (host) {
+                "connect", "open" -> "start"
+                "disconnect", "close" -> "stop"
+                "toggle" -> "toggle"
+                else -> null
+            }
+        }
+        if (scheme !in setOf("v2raytun", "tornex") || host != "control") return null
         return uri.pathSegments.firstOrNull()?.lowercase()?.takeIf { it in setOf("start", "stop", "restart", "update", "toggle") }
+    }
+
+    private fun decodeIncyPayload(value: String?): String? {
+        val encoded = value?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (encoded.length > 2_000_000) throw IllegalArgumentException("Слишком большой импортируемый профиль")
+        // The INCY import scheme uses Base64. Also accept already-decoded text for
+        // interoperability with launchers that URL-decode path segments for us.
+        val decoded = runCatching {
+            val bytes = runCatching { android.util.Base64.decode(encoded, android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP) }
+                .recoverCatching { android.util.Base64.decode(encoded, android.util.Base64.DEFAULT) }
+                .getOrThrow()
+            try {
+                require(bytes.size <= 1_500_000) { "Слишком большой импортируемый профиль" }
+                bytes.toString(Charsets.UTF_8)
+            } finally {
+                bytes.fill(0)
+            }
+        }.getOrNull()
+        return decoded?.takeIf { it.isNotBlank() } ?: encoded.takeIf {
+            it.startsWith("vless://", true) || it.startsWith("vmess://", true) ||
+                it.startsWith("trojan://", true) || it.startsWith("ss://", true) ||
+                it.startsWith("socks://", true) || it.startsWith("socks5://", true) ||
+                it.startsWith("hy2://", true) || it.startsWith("hysteria2://", true) ||
+                it.startsWith("tuic://", true) || it.startsWith("anytls://", true) ||
+                it.startsWith("https://", true) || it.startsWith("{") || it.startsWith("[")
+        }
     }
 }
 
@@ -276,7 +343,9 @@ private fun TornexApp(store: EncryptedProfileStore, initialImportText: String?, 
     val uiPreferences = remember(context) { context.getSharedPreferences("Tornex_ui_preferences", Context.MODE_PRIVATE) }
     var themeMode by remember { mutableStateOf(uiPreferences.getString("theme_mode", "dark") ?: "dark") }
     var fontScale by remember { mutableStateOf(uiPreferences.getFloat("font_scale", 1.0f).coerceIn(0.85f, 1.3f)) }
-    TornexTheme(themeMode, fontScale) {
+    var materialYouEnabled by remember { mutableStateOf(uiPreferences.getBoolean("material_you", false)) }
+    var hapticsEnabled by remember { mutableStateOf(uiPreferences.getBoolean("haptics_enabled", true)) }
+    TornexTheme(themeMode, fontScale, materialYouEnabled, hapticsEnabled) {
         TornexAppContent(
             store, initialImportText, initialControlAction, onImportIntentConsumed,
             onThemeModeChanged = { mode ->
@@ -286,13 +355,21 @@ private fun TornexApp(store: EncryptedProfileStore, initialImportText: String?, 
             onFontScaleChanged = { scale ->
                 fontScale = scale.coerceIn(0.85f, 1.3f)
                 uiPreferences.edit().putFloat("font_scale", fontScale).apply()
+            },
+            onMaterialYouChanged = { enabled ->
+                materialYouEnabled = enabled
+                uiPreferences.edit().putBoolean("material_you", enabled).apply()
+            },
+            onHapticsChanged = { enabled ->
+                hapticsEnabled = enabled
+                uiPreferences.edit().putBoolean("haptics_enabled", enabled).apply()
             }
         )
     }
 }
 
 @Composable
-private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: String?, initialControlAction: String?, onImportIntentConsumed: () -> Unit, onThemeModeChanged: (String) -> Unit, onFontScaleChanged: (Float) -> Unit) {
+private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: String?, initialControlAction: String?, onImportIntentConsumed: () -> Unit, onThemeModeChanged: (String) -> Unit, onFontScaleChanged: (Float) -> Unit, onMaterialYouChanged: (Boolean) -> Unit, onHapticsChanged: (Boolean) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snapshotWriteMutex = remember { VaultProcessLock.mutex }
@@ -302,7 +379,7 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
     var vaultAvailable by remember { mutableStateOf(false) }
     var activeTab by remember { mutableStateOf(Tab.HOME) }
     var settingsPage by remember { mutableStateOf(SettingsPage.OVERVIEW) }
-    var logEntries by remember { mutableStateOf(TornexEventLog.load(context)) }
+    var logEntries by remember { mutableStateOf(TornexEventLog.load(context, 168)) }
     var currentNetworkType by remember(context) { mutableStateOf(detectPhysicalNetworkType(context)) }
     var pendingBulkAction by remember { mutableStateOf<String?>(null) }
     var showImportDialog by remember { mutableStateOf(false) }
@@ -354,8 +431,27 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
     var pendingVpnConfigFile by remember { mutableStateOf<String?>(null) }
 
     fun notifyUser(text: String) {
-        logEntries = TornexEventLog.append(context, text)
+        logEntries = TornexEventLog.append(context, text, snapshot.settings.logRetentionHours)
         Toast.makeText(context, text, Toast.LENGTH_LONG).show()
+    }
+
+    fun requestQuickSettingsTile() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            notifyUser("Автоматическое добавление плитки доступно с Android 13. Откройте настройки быстрых переключателей и добавьте Tornex вручную.")
+            return
+        }
+        runCatching {
+            val manager = context.getSystemService(StatusBarManager::class.java)
+                ?: throw IllegalStateException("Системный менеджер быстрых настроек недоступен")
+            manager.requestAddTileService(
+                ComponentName(context, TornexQuickSettingsTileService::class.java),
+                "Tornex VPN",
+                Icon.createWithResource(context, R.drawable.ic_stat_Tornex),
+                ContextCompat.getMainExecutor(context)
+            ) { result ->
+                notifyUser("Android обработал запрос добавления плитки Tornex (код $result). Подтвердите действие в системном диалоге.")
+            }
+        }.onFailure { notifyUser("Не удалось запросить добавление плитки: ${it.message}") }
     }
 
     fun copyToClipboard(label: String, value: String) {
@@ -668,6 +764,8 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
     fun saveSnapshot(next: AppSnapshot) {
         if (next.settings.themeMode != snapshot.settings.themeMode) onThemeModeChanged(next.settings.themeMode)
         if (next.settings.uiFontScale != snapshot.settings.uiFontScale) onFontScaleChanged(next.settings.uiFontScale)
+        if (next.settings.materialYouEnabled != snapshot.settings.materialYouEnabled) onMaterialYouChanged(next.settings.materialYouEnabled)
+        if (next.settings.hapticsEnabled != snapshot.settings.hapticsEnabled) onHapticsChanged(next.settings.hapticsEnabled)
         if (!vaultAvailable) {
             notifyUser("Хранилище не открыто. Запись отключена, чтобы не перезаписать недоступные данные.")
             return
@@ -956,6 +1054,12 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
             .onFailure { notifyUser("Хранилище не удалось открыть. Запись заблокирована, данные не сброшены: ${it.message}") }
         isLoaded = true
         onThemeModeChanged(snapshot.settings.themeMode)
+        onMaterialYouChanged(snapshot.settings.materialYouEnabled)
+        onHapticsChanged(snapshot.settings.hapticsEnabled)
+    }
+
+    LaunchedEffect(isLoaded, snapshot.settings.logRetentionHours) {
+        if (isLoaded) logEntries = TornexEventLog.load(context, snapshot.settings.logRetentionHours)
     }
 
     LaunchedEffect(isLoaded, snapshot.settings.showSpeedInNotification) {
@@ -971,7 +1075,7 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
         vaultAvailable,
         snapshot.settings.autoRefreshSubscriptions,
         snapshot.settings.subscriptionRefreshIntervalMinutes,
-        snapshot.subscriptions.map { it.id }
+        snapshot.subscriptions.map { it.id to it.customRefreshIntervalMinutes }
     ) {
         if (isLoaded && vaultAvailable) {
             try {
@@ -980,7 +1084,10 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                         context = context,
                         enabled = snapshot.settings.autoRefreshSubscriptions,
                         subscriptionIds = snapshot.subscriptions.map { it.id },
-                        intervalMinutes = snapshot.settings.subscriptionRefreshIntervalMinutes
+                        intervalMinutes = snapshot.settings.subscriptionRefreshIntervalMinutes,
+                        intervalsBySubscription = snapshot.subscriptions.mapNotNull { sub ->
+                            sub.customRefreshIntervalMinutes?.let { sub.id to it }
+                        }.toMap()
                     )
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -1204,6 +1311,8 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                             latencyMs = vpnLatencyMs,
                             connectionDuration = connectedSinceMillis?.let { formatDuration((clockMillis - it).coerceAtLeast(0L)) },
                             scrollLongNames = snapshot.settings.scrollLongNames,
+                            connectionStyle = snapshot.settings.connectionStyle,
+                            pinConnectionButton = snapshot.settings.pinConnectionButton,
                             onConnect = {
                                 if (vpnStatus == TornexVpnService.STATE_TUN_READY || vpnStatus == TornexVpnService.STATE_STARTING) disconnectVpn()
                                 else connectVpn()
@@ -1249,6 +1358,7 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                             probeAllProgress = probeAllProgress,
                             probeResults = probeResults,
                             pingMsByNode = pingMsByNode,
+                            pingDisplayMode = snapshot.settings.pingDisplayMode,
                             sortMode = snapshot.settings.serverSortOrder,
                             onSortModeChange = { value ->
                                 saveSnapshot(snapshot.copy(settings = snapshot.settings.copy(serverSortOrder = value)))
@@ -1388,6 +1498,7 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                             SettingsPage.APP -> AppPreferencesPage(
                                 snapshot.settings,
                                 { saveSnapshot(snapshot.copy(settings = it)) },
+                                onRequestQuickSettingsTile = { requestQuickSettingsTile() },
                                 onOpenAppDetails = {
                                     runCatching {
                                         context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:${context.packageName}")))

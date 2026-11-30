@@ -101,7 +101,11 @@ object SnapshotDelta {
                     pinned = if (value.pinned != original.pinned) value.pinned else current.pinned,
                     hideServers = if (value.hideServers != original.hideServers) value.hideServers else current.hideServers,
                     allowInsecureTls = if (value.allowInsecureTls != original.allowInsecureTls) value.allowInsecureTls else current.allowInsecureTls,
-                    sendHwidCookie = if (value.sendHwidCookie != original.sendHwidCookie) value.sendHwidCookie else current.sendHwidCookie
+                    sendHwidCookie = if (value.sendHwidCookie != original.sendHwidCookie) value.sendHwidCookie else current.sendHwidCookie,
+                    showOnHome = if (value.showOnHome != original.showOnHome) value.showOnHome else current.showOnHome,
+                    keepExpanded = if (value.keepExpanded != original.keepExpanded) value.keepExpanded else current.keepExpanded,
+                    customRefreshIntervalMinutes = if (value.customRefreshIntervalMinutes != original.customRefreshIntervalMinutes) value.customRefreshIntervalMinutes else current.customRefreshIntervalMinutes,
+                    supportUrl = if (value.supportUrl != original.supportUrl) value.supportUrl else current.supportUrl
                 )
                 if (index >= 0) result[index] = merged else result += merged
             }
@@ -137,6 +141,7 @@ object SnapshotDelta {
         pingTimeoutSeconds = if (edited.pingTimeoutSeconds != base.pingTimeoutSeconds) edited.pingTimeoutSeconds else latest.pingTimeoutSeconds,
         pingTestUrl = if (edited.pingTestUrl != base.pingTestUrl) edited.pingTestUrl else latest.pingTestUrl,
         pingResultSortOrder = if (edited.pingResultSortOrder != base.pingResultSortOrder) edited.pingResultSortOrder else latest.pingResultSortOrder,
+        pingDisplayMode = if (edited.pingDisplayMode != base.pingDisplayMode) edited.pingDisplayMode else latest.pingDisplayMode,
         uiFontScale = if (edited.uiFontScale != base.uiFontScale) edited.uiFontScale else latest.uiFontScale,
         sniffingEnabled = if (edited.sniffingEnabled != base.sniffingEnabled) edited.sniffingEnabled else latest.sniffingEnabled,
         mtu = if (edited.mtu != base.mtu) edited.mtu else latest.mtu,
@@ -176,11 +181,18 @@ object SnapshotDelta {
         localProxyUsername = if (edited.localProxyUsername != base.localProxyUsername) edited.localProxyUsername else latest.localProxyUsername,
         localProxyPassword = if (edited.localProxyPassword != base.localProxyPassword) edited.localProxyPassword else latest.localProxyPassword,
         quicMode = if (edited.quicMode != base.quicMode) edited.quicMode else latest.quicMode,
+        blockUdpTraffic = if (edited.blockUdpTraffic != base.blockUdpTraffic) edited.blockUdpTraffic else latest.blockUdpTraffic,
+        excludedRouteCidrs = if (edited.excludedRouteCidrs != base.excludedRouteCidrs) edited.excludedRouteCidrs else latest.excludedRouteCidrs,
         tlsFragmentMode = if (edited.tlsFragmentMode != base.tlsFragmentMode) edited.tlsFragmentMode else latest.tlsFragmentMode,
         vlessPacketEncoding = if (edited.vlessPacketEncoding != base.vlessPacketEncoding) edited.vlessPacketEncoding else latest.vlessPacketEncoding,
         udpFragmentEnabled = if (edited.udpFragmentEnabled != base.udpFragmentEnabled) edited.udpFragmentEnabled else latest.udpFragmentEnabled,
         confirmDelete = if (edited.confirmDelete != base.confirmDelete) edited.confirmDelete else latest.confirmDelete,
         allowInsecureSubscriptionCertificates = if (edited.allowInsecureSubscriptionCertificates != base.allowInsecureSubscriptionCertificates) edited.allowInsecureSubscriptionCertificates else latest.allowInsecureSubscriptionCertificates,
-        themeMode = if (edited.themeMode != base.themeMode) edited.themeMode else latest.themeMode
+        themeMode = if (edited.themeMode != base.themeMode) edited.themeMode else latest.themeMode,
+        materialYouEnabled = if (edited.materialYouEnabled != base.materialYouEnabled) edited.materialYouEnabled else latest.materialYouEnabled,
+        connectionStyle = if (edited.connectionStyle != base.connectionStyle) edited.connectionStyle else latest.connectionStyle,
+        pinConnectionButton = if (edited.pinConnectionButton != base.pinConnectionButton) edited.pinConnectionButton else latest.pinConnectionButton,
+        hapticsEnabled = if (edited.hapticsEnabled != base.hapticsEnabled) edited.hapticsEnabled else latest.hapticsEnabled,
+        logRetentionHours = if (edited.logRetentionHours != base.logRetentionHours) edited.logRetentionHours else latest.logRetentionHours
     )
 }

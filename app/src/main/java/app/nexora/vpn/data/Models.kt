@@ -37,7 +37,15 @@ data class SubscriptionProfile(
     /** Per-subscription opt-in; still affects only the HTTPS subscription request. */
     val allowInsecureTls: Boolean = false,
     /** Send a stable random installation token in Cookie only when explicitly enabled. */
-    val sendHwidCookie: Boolean = false
+    val sendHwidCookie: Boolean = false,
+    /** Show this provider card on the home screen. */
+    val showOnHome: Boolean = true,
+    /** Keep this provider expanded in server lists when the global collapse preference is enabled. */
+    val keepExpanded: Boolean = false,
+    /** Optional provider-specific refresh interval in minutes; null uses the global value. */
+    val customRefreshIntervalMinutes: Int? = null,
+    /** Optional HTTPS support page supplied by the user/provider. */
+    val supportUrl: String? = null
 )
 
 data class TrafficRouteRule(
@@ -88,7 +96,7 @@ data class AppSettings(
     val subscriptionRefreshIntervalMinutes: Int = 1440,
     val notifyOnSubscriptionUpdate: Boolean = false,
     /** Custom HTTP User-Agent for subscription fetches. */
-    val subscriptionUserAgent: String = "TornexVPN/0.28.1 Android",
+    val subscriptionUserAgent: String = "TornexVPN/0.29.0 Android",
     val subscriptionRequestTimeoutSeconds: Int = 15,
     val sendHwidInCookie: Boolean = false,
     val pingOnLaunch: Boolean = false,
@@ -101,6 +109,8 @@ data class AppSettings(
     val pingTimeoutSeconds: Int = 5,
     val pingTestUrl: String = "https://www.gstatic.com/generate_204",
     val pingResultSortOrder: String = "time",
+    /** numeric, scale, both, or dots. */
+    val pingDisplayMode: String = "numeric",
     val uiFontScale: Float = 1.0f,
     // sing-box traffic/core options consumed by SingBoxConfigBuilder.
     val sniffingEnabled: Boolean = true,
@@ -148,6 +158,10 @@ data class AppSettings(
     val localProxyPassword: String = java.util.UUID.randomUUID().toString().replace("-", ""),
     // QUIC traffic is handled explicitly; default retains proxy routing.
     val quicMode: String = "proxy",
+    /** Reject all UDP traffic at the sing-box route layer. DNS interception remains handled by the DNS module. */
+    val blockUdpTraffic: Boolean = false,
+    /** CIDR routes excluded from the TUN capture (sent to the physical network by sing-box). */
+    val excludedRouteCidrs: List<String> = emptyList(),
     val tlsFragmentMode: String = "record",
     /** xudp, packetaddr or disabled; used by VLESS outbounds. */
     val vlessPacketEncoding: String = "xudp",
@@ -156,7 +170,15 @@ data class AppSettings(
     // Android/app behavior.
     val confirmDelete: Boolean = true,
     val allowInsecureSubscriptionCertificates: Boolean = false,
-    val themeMode: String = "dark"
+    /** system, dark, light, green, dendi, or amoled */
+    val themeMode: String = "dark",
+    val materialYouEnabled: Boolean = false,
+    /** classic or compact home-screen connection layout */
+    val connectionStyle: String = "classic",
+    val pinConnectionButton: Boolean = true,
+    val hapticsEnabled: Boolean = true,
+    /** 0 = keep all entries; otherwise prune app journal entries older than this many hours. */
+    val logRetentionHours: Int = 168
 )
 
 data class AppSnapshot(
@@ -209,6 +231,8 @@ internal fun vpnRuntimeConfigChanged(previous: AppSettings, current: AppSettings
         previous.localProxyUsername != current.localProxyUsername ||
         previous.localProxyPassword != current.localProxyPassword ||
         previous.quicMode != current.quicMode ||
+        previous.blockUdpTraffic != current.blockUdpTraffic ||
+        previous.excludedRouteCidrs != current.excludedRouteCidrs ||
         previous.tlsFragmentMode != current.tlsFragmentMode ||
         previous.vlessPacketEncoding != current.vlessPacketEncoding ||
         previous.udpFragmentEnabled != current.udpFragmentEnabled

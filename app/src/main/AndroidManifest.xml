@@ -57,6 +57,7 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="v2raytun" />
                 <data android:scheme="tornex" />
+                <data android:scheme="incy" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />

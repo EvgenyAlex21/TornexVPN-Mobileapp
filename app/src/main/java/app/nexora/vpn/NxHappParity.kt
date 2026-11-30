@@ -86,12 +86,29 @@ internal fun PingSettingsPage(
                 modifier = Modifier.fillMaxWidth(), singleLine = true,
                 label = { Text("https://www.gstatic.com/generate_204") }, colors = nxFieldColors()
             )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                listOf(
+                    "Google" to "https://www.gstatic.com/generate_204",
+                    "Cloudflare" to "https://cp.cloudflare.com/generate_204",
+                    "Apple" to "https://captive.apple.com/hotspot-detect.html"
+                ).forEach { (label, presetUrl) ->
+                    NxGhostButton(label, { urlText = presetUrl; error = null }, Modifier.weight(1f))
+                }
+            }
             NxPrimaryButton("Сохранить URL", {
                 val uri = runCatching { URI(urlText.trim()) }.getOrNull()
                 if (uri?.scheme.equals("https", true) && !uri?.host.isNullOrBlank() && uri?.userInfo == null) {
                     onSettingsChange(settings.copy(pingTestUrl = urlText.trim())); error = null
                 } else error = "Укажите корректный HTTPS URL без логина и пароля"
             }, Modifier.fillMaxWidth())
+        }
+        NxCard {
+            Text("Отображение ping в списке серверов", color = Nx.Text, fontWeight = FontWeight.SemiBold)
+            NxSegmented(
+                listOf("Цифры", "Шкала", "Вместе", "Точки"),
+                listOf("numeric", "scale", "both", "dots").indexOf(settings.pingDisplayMode).coerceAtLeast(0)
+            ) { onSettingsChange(settings.copy(pingDisplayMode = listOf("numeric", "scale", "both", "dots")[it])) }
+            Text("Цвет и шкала отображают только уже измеренную задержку; отсутствие результата не подменяется оценкой.", color = Nx.Muted, fontSize = 10.sp, modifier = Modifier.padding(top = 5.dp))
         }
         NxCard {
             Text("Сортировка результатов", color = Nx.Text, fontWeight = FontWeight.SemiBold)
@@ -189,6 +206,10 @@ internal fun SubscriptionEditorDialog(
     var hideServers by remember(subscription.id) { mutableStateOf(subscription.hideServers) }
     var allowInsecureTls by remember(subscription.id) { mutableStateOf(subscription.allowInsecureTls) }
     var sendHwidCookie by remember(subscription.id) { mutableStateOf(subscription.sendHwidCookie) }
+    var showOnHome by remember(subscription.id) { mutableStateOf(subscription.showOnHome) }
+    var keepExpanded by remember(subscription.id) { mutableStateOf(subscription.keepExpanded) }
+    var customIntervalText by remember(subscription.id) { mutableStateOf(subscription.customRefreshIntervalMinutes?.toString() ?: "") }
+    var supportUrl by remember(subscription.id) { mutableStateOf(subscription.supportUrl.orEmpty()) }
     var error by remember(subscription.id) { mutableStateOf<String?>(null) }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -203,6 +224,10 @@ internal fun SubscriptionEditorDialog(
                 NxSwitchRow("Скрывать серверы", "Свернуть серверы этой подписки в списке.", hideServers, { hideServers = it })
                 NxSwitchRow("Разрешить небезопасные TLS-сертификаты", "Отключает проверку сертификата только при загрузке этой подписки. Рекомендуется оставить выключенным.", allowInsecureTls, { allowInsecureTls = it })
                 NxSwitchRow("Отправлять HWID в Cookie", "Передавать случайный ID установки в Cookie только для исходного домена HTTPS-подписки.", sendHwidCookie, { sendHwidCookie = it })
+                NxSwitchRow("Показывать на главной", "Показывать карточку этой подписки на домашнем экране.", showOnHome, { showOnHome = it })
+                NxSwitchRow("Не сворачивать серверы", "Оставлять список серверов этой подписки раскрытым даже при общей настройке сворачивания.", keepExpanded, { keepExpanded = it })
+                OutlinedTextField(customIntervalText, { customIntervalText = it.filter(Char::isDigit).take(5); error = null }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Свой интервал обновления, минут (30–43800; пусто — общий)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), colors = nxFieldColors())
+                OutlinedTextField(supportUrl, { supportUrl = it.trim().take(2048); error = null }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("HTTPS-страница поддержки (необязательно)") }, colors = nxFieldColors())
                 Text("Защита URL: ссылка и настройки уже находятся в зашифрованном AES-256-GCM хранилище Tornex. Дополнительный флажок шифрования не нужен.", color = Nx.Muted, fontSize = 10.sp)
                 error?.let { Text(it, color = Nx.Red, fontSize = 11.sp) }
             }
@@ -214,7 +239,21 @@ internal fun SubscriptionEditorDialog(
                 val uri = runCatching { URI(trimmedUrl) }.getOrNull()
                 if (trimmedName.isBlank()) error = "Введите название подписки"
                 else if (uri?.scheme.equals("https", true).not() || uri?.host.isNullOrBlank() || uri?.userInfo != null) error = "Подписка должна использовать корректный HTTPS URL без встроенных учётных данных"
-                else onSave(subscription.copy(name = trimmedName, url = trimmedUrl, pinned = pinned, hideServers = hideServers, allowInsecureTls = allowInsecureTls, sendHwidCookie = sendHwidCookie))
+                else {
+                    val intervalMinutes = customIntervalText.trim().takeIf { it.isNotEmpty() }?.toIntOrNull()
+                    val support = supportUrl.trim().takeIf { it.isNotEmpty() }
+                    val supportUri = support?.let { runCatching { URI(it) }.getOrNull() }
+                    when {
+                        customIntervalText.isNotBlank() && (intervalMinutes == null || intervalMinutes !in 30..43800) -> error = "Свой интервал должен быть от 30 до 43800 минут"
+                        support != null && (supportUri?.scheme.equals("https", true).not() || supportUri?.host.isNullOrBlank() || supportUri?.userInfo != null) -> error = "Ссылка поддержки должна быть корректным HTTPS URL"
+                        else -> onSave(subscription.copy(
+                            name = trimmedName, url = trimmedUrl, pinned = pinned, hideServers = hideServers,
+                            allowInsecureTls = allowInsecureTls, sendHwidCookie = sendHwidCookie,
+                            showOnHome = showOnHome, keepExpanded = keepExpanded,
+                            customRefreshIntervalMinutes = intervalMinutes, supportUrl = support
+                        ))
+                    }
+                }
             }) { Text("Сохранить", color = Nx.Violet) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена", color = Nx.Muted) } }

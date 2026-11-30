@@ -189,6 +189,16 @@ class EncryptedProfileStore(private val directory: File) {
                     "Ссылка на страницу подписки должна использовать HTTPS"
                 }
             }
+            subscription.supportUrl?.let { supportUrl ->
+                val supportUri = runCatching { java.net.URI(supportUrl) }.getOrNull()
+                require(supportUrl.length <= 2048 && supportUri?.scheme.equals("https", ignoreCase = true) &&
+                    !supportUri?.host.isNullOrBlank() && supportUri?.userInfo == null) {
+                    "Ссылка поддержки должна использовать HTTPS"
+                }
+            }
+            require(subscription.customRefreshIntervalMinutes == null || subscription.customRefreshIntervalMinutes in 30..43800) {
+                "Индивидуальный интервал подписки должен быть от 30 минут до 730 часов"
+            }
         }
         require(snapshot.selectedNodeId == null || snapshot.selectedNodeId in nodeIds) {
             "Выбранный сервер отсутствует в хранилище"
@@ -205,8 +215,8 @@ class EncryptedProfileStore(private val directory: File) {
         require(latencyUri != null && latencyUri.scheme.equals("https", true) && !latencyUri.host.isNullOrBlank() && latencyUri.userInfo == null) {
             "URL проверки задержки должен быть HTTPS без логина и пароля"
         }
-        require(snapshot.settings.subscriptionRefreshIntervalMinutes in 60..43800) {
-            "Интервал автообновления должен быть от 1 до 730 часов"
+        require(snapshot.settings.subscriptionRefreshIntervalMinutes in 30..43800) {
+            "Интервал автообновления должен быть от 30 минут до 730 часов"
         }
         require(snapshot.settings.mtu in 1280..9000) { "MTU должен находиться в диапазоне 1280–9000" }
         validateCidr(snapshot.settings.tunIpv4Cidr, expectedBytes = 4)
@@ -235,10 +245,20 @@ class EncryptedProfileStore(private val directory: File) {
         require(snapshot.settings.quicMode in setOf("proxy", "direct", "reject")) { "Некорректная политика QUIC" }
         require(snapshot.settings.tlsFragmentMode in setOf("record", "hello")) { "Некорректный режим TLS-фрагментации" }
         require(snapshot.settings.vlessPacketEncoding in setOf("xudp", "packetaddr", "disabled")) { "Некорректное кодирование UDP-пакетов VLESS" }
-        require(snapshot.settings.themeMode in setOf("system", "dark", "light")) { "Некорректная тема приложения" }
+        require(snapshot.settings.themeMode in setOf("system", "dark", "light", "green", "dendi", "amoled")) { "Некорректная тема приложения" }
+        require(snapshot.settings.connectionStyle in setOf("classic", "compact")) { "Некорректный стиль подключения" }
+        require(snapshot.settings.logRetentionHours in setOf(0, 1, 6, 24, 168)) { "Некорректный срок хранения журнала" }
+        require(snapshot.settings.excludedRouteCidrs.size <= 64 && snapshot.settings.excludedRouteCidrs.distinct().size == snapshot.settings.excludedRouteCidrs.size) { "Некорректный список исключённых маршрутов" }
+        snapshot.settings.excludedRouteCidrs.forEach { cidr ->
+            val bytes = runCatching { IpLiteralParser.parse(cidr.substringBefore('/')).address.size }.getOrNull()
+                ?: throw IllegalArgumentException("Некорректный IP в исключённом маршруте")
+            require(bytes == 4 || bytes == 16) { "Неподдерживаемый тип IP в исключённом маршруте" }
+            validateCidr(cidr, bytes)
+        }
         require(snapshot.settings.pingMethod in setOf("tcp", "icmp", "proxy_get", "proxy_head")) { "Некорректный способ проверки задержки" }
         require(snapshot.settings.pingMode in setOf("default", "double", "keepalive")) { "Некорректный режим проверки задержки" }
         require(snapshot.settings.pingTimeoutSeconds in 3..30) { "Тайм-аут ping должен быть от 3 до 30 секунд" }
+        require(snapshot.settings.pingDisplayMode in setOf("numeric", "scale", "both", "dots")) { "Некорректный режим отображения ping" }
         require(snapshot.settings.subscriptionRequestTimeoutSeconds in 5..60) { "Тайм-аут подписки должен быть от 5 до 60 секунд" }
         require(snapshot.settings.subscriptionUserAgent.length in 1..256 && snapshot.settings.subscriptionUserAgent.none { it == '\r' || it == '\n' }) { "Некорректный User-Agent подписки" }
         require(snapshot.settings.uiFontScale in 0.85f..1.3f) { "Масштаб шрифта должен быть от 85% до 130%" }
@@ -321,6 +341,10 @@ class EncryptedProfileStore(private val directory: File) {
             put("hideServers", subscription.hideServers)
             put("allowInsecureTls", subscription.allowInsecureTls)
             put("sendHwidCookie", subscription.sendHwidCookie)
+            put("showOnHome", subscription.showOnHome)
+            put("keepExpanded", subscription.keepExpanded)
+            subscription.customRefreshIntervalMinutes?.let { put("customRefreshIntervalMinutes", it) }
+            subscription.supportUrl?.let { put("supportUrl", it) }
             })
         }
         val settings = JSONObject().apply {
@@ -338,7 +362,7 @@ class EncryptedProfileStore(private val directory: File) {
             put("serverPingFilter", normalizeStoredPingFilter(snapshot.settings.serverPingFilter))
             put("latencyTestUrl", snapshot.settings.latencyTestUrl.take(2048))
             put("autoRefreshOnLaunch", snapshot.settings.autoRefreshOnLaunch)
-            put("subscriptionRefreshIntervalMinutes", snapshot.settings.subscriptionRefreshIntervalMinutes.coerceIn(60, 43800))
+            put("subscriptionRefreshIntervalMinutes", snapshot.settings.subscriptionRefreshIntervalMinutes.coerceIn(30, 43800))
             put("notifyOnSubscriptionUpdate", snapshot.settings.notifyOnSubscriptionUpdate)
             put("subscriptionUserAgent", snapshot.settings.subscriptionUserAgent.take(256))
             put("subscriptionRequestTimeoutSeconds", snapshot.settings.subscriptionRequestTimeoutSeconds.coerceIn(5, 60))
@@ -351,6 +375,7 @@ class EncryptedProfileStore(private val directory: File) {
             put("pingTimeoutSeconds", snapshot.settings.pingTimeoutSeconds.coerceIn(3, 30))
             put("pingTestUrl", snapshot.settings.pingTestUrl.take(2048))
             put("pingResultSortOrder", snapshot.settings.pingResultSortOrder)
+            put("pingDisplayMode", snapshot.settings.pingDisplayMode)
             put("uiFontScale", snapshot.settings.uiFontScale.toDouble().coerceIn(0.85, 1.3))
             put("sniffingEnabled", snapshot.settings.sniffingEnabled)
             put("mtu", snapshot.settings.mtu.coerceIn(1280, 9000))
@@ -388,12 +413,19 @@ class EncryptedProfileStore(private val directory: File) {
             put("localProxyUsername", snapshot.settings.localProxyUsername.take(64))
             put("localProxyPassword", snapshot.settings.localProxyPassword.take(128))
             put("quicMode", snapshot.settings.quicMode)
+            put("blockUdpTraffic", snapshot.settings.blockUdpTraffic)
+            put("excludedRouteCidrs", JSONArray(snapshot.settings.excludedRouteCidrs.distinct().take(64)))
             put("tlsFragmentMode", snapshot.settings.tlsFragmentMode)
             put("vlessPacketEncoding", snapshot.settings.vlessPacketEncoding)
             put("udpFragmentEnabled", snapshot.settings.udpFragmentEnabled)
             put("confirmDelete", snapshot.settings.confirmDelete)
             put("allowInsecureSubscriptionCertificates", snapshot.settings.allowInsecureSubscriptionCertificates)
             put("themeMode", snapshot.settings.themeMode)
+            put("materialYouEnabled", snapshot.settings.materialYouEnabled)
+            put("connectionStyle", snapshot.settings.connectionStyle)
+            put("pinConnectionButton", snapshot.settings.pinConnectionButton)
+            put("hapticsEnabled", snapshot.settings.hapticsEnabled)
+            put("logRetentionHours", snapshot.settings.logRetentionHours)
             put("routeRules", JSONArray().apply {
                 snapshot.settings.routeRules.forEach { rule ->
                     put(JSONObject().apply {
@@ -413,7 +445,7 @@ class EncryptedProfileStore(private val directory: File) {
                 }
             })
         }
-        root.put("schemaVersion", 10)
+        root.put("schemaVersion", 11)
         root.put("nodes", nodes)
         root.put("subscriptions", subscriptions)
         root.put("settings", settings)
@@ -455,7 +487,7 @@ class EncryptedProfileStore(private val directory: File) {
     private fun decodeSnapshot(raw: String): AppSnapshot {
         val root = JSONObject(raw)
         val schemaVersion = root.optInt("schemaVersion", -1)
-        require(schemaVersion in 1..10) { "Неподдерживаемая версия хранилища" }
+        require(schemaVersion in 1..11) { "Неподдерживаемая версия хранилища" }
         val nodes = mutableListOf<NodeProfile>()
         val nodeArray = root.optJSONArray("nodes") ?: JSONArray()
         for (i in 0 until nodeArray.length()) {
@@ -498,7 +530,14 @@ class EncryptedProfileStore(private val directory: File) {
                 pinned = item.optBoolean("pinned", false),
                 hideServers = item.optBoolean("hideServers", false),
                 allowInsecureTls = item.optBoolean("allowInsecureTls", false),
-                sendHwidCookie = item.optBoolean("sendHwidCookie", false)
+                sendHwidCookie = item.optBoolean("sendHwidCookie", false),
+                showOnHome = item.optBoolean("showOnHome", true),
+                keepExpanded = item.optBoolean("keepExpanded", false),
+                customRefreshIntervalMinutes = if (item.has("customRefreshIntervalMinutes")) item.optInt("customRefreshIntervalMinutes", 1440).coerceIn(30, 43800) else null,
+                supportUrl = item.optString("supportUrl").takeIf { value ->
+                    val supportUri = runCatching { java.net.URI(value) }.getOrNull()
+                    value.isNotBlank() && value != "null" && value.length <= 2048 && supportUri?.scheme.equals("https", true) && !supportUri?.host.isNullOrBlank() && supportUri?.userInfo == null
+                }
             )
         }
         val settingsJson = root.optJSONObject("settings") ?: JSONObject()
@@ -523,7 +562,7 @@ class EncryptedProfileStore(private val directory: File) {
                 .takeIf { value -> runCatching { java.net.URI(value) }.getOrNull()?.let { it.scheme.equals("https", true) && !it.host.isNullOrBlank() && it.userInfo == null } == true }
                 ?.take(2048) ?: "https://www.gstatic.com/generate_204",
             autoRefreshOnLaunch = settingsJson.optBoolean("autoRefreshOnLaunch", false),
-            subscriptionRefreshIntervalMinutes = settingsJson.optInt("subscriptionRefreshIntervalMinutes", 1440).coerceIn(60, 43800),
+            subscriptionRefreshIntervalMinutes = settingsJson.optInt("subscriptionRefreshIntervalMinutes", 1440).coerceIn(30, 43800),
             notifyOnSubscriptionUpdate = settingsJson.optBoolean("notifyOnSubscriptionUpdate", false),
             subscriptionUserAgent = settingsJson.optString("subscriptionUserAgent", "TornexVPN/0.28.1 Android").replace(Regex("[\\r\\n]"), " ").take(256).ifBlank { "TornexVPN/0.28.1 Android" },
             subscriptionRequestTimeoutSeconds = settingsJson.optInt("subscriptionRequestTimeoutSeconds", 15).coerceIn(5, 60),
@@ -536,6 +575,7 @@ class EncryptedProfileStore(private val directory: File) {
             pingTimeoutSeconds = settingsJson.optInt("pingTimeoutSeconds", 5).coerceIn(3, 30),
             pingTestUrl = settingsJson.optString("pingTestUrl", "https://www.gstatic.com/generate_204").takeIf { value -> runCatching { java.net.URI(value) }.getOrNull()?.let { it.scheme.equals("https", true) && !it.host.isNullOrBlank() && it.userInfo == null } == true }?.take(2048) ?: "https://www.gstatic.com/generate_204",
             pingResultSortOrder = settingsJson.optString("pingResultSortOrder", "time").takeIf { it in setOf("time", "name") } ?: "time",
+            pingDisplayMode = settingsJson.optString("pingDisplayMode", "numeric").takeIf { it in setOf("numeric", "scale", "both", "dots") } ?: "numeric",
             uiFontScale = settingsJson.optDouble("uiFontScale", 1.0).toFloat().coerceIn(0.85f, 1.3f),
             sniffingEnabled = settingsJson.optBoolean("sniffingEnabled", true),
             mtu = settingsJson.optInt("mtu", 1400).coerceIn(1280, 9000),
@@ -573,12 +613,25 @@ class EncryptedProfileStore(private val directory: File) {
             localProxyUsername = settingsJson.optString("localProxyUsername", "tornex").filterNot(Char::isWhitespace).take(64).ifBlank { "tornex" },
             localProxyPassword = settingsJson.optString("localProxyPassword").takeIf { it.length in 16..128 } ?: java.util.UUID.randomUUID().toString().replace("-", "") + java.util.UUID.randomUUID().toString().take(4),
             quicMode = settingsJson.optString("quicMode", "proxy").takeIf { it in setOf("proxy", "direct", "reject") } ?: "proxy",
+            blockUdpTraffic = settingsJson.optBoolean("blockUdpTraffic", false),
+            excludedRouteCidrs = (settingsJson.optJSONArray("excludedRouteCidrs") ?: JSONArray()).let { array ->
+                (0 until minOf(array.length(), 64)).mapNotNull { index ->
+                    val value = array.optString(index).take(64)
+                    val bytes = runCatching { IpLiteralParser.parse(value.substringBefore('/')).address.size }.getOrNull()
+                    value.takeIf { bytes == 4 || bytes == 16 }?.takeIf { cidr -> runCatching { validateCidr(cidr, bytes!!) }.isSuccess }
+                }.distinct()
+            },
             tlsFragmentMode = settingsJson.optString("tlsFragmentMode", "record").takeIf { it in setOf("record", "hello") } ?: "record",
             vlessPacketEncoding = settingsJson.optString("vlessPacketEncoding", "xudp").takeIf { it in setOf("xudp", "packetaddr", "disabled") } ?: "xudp",
             udpFragmentEnabled = settingsJson.optBoolean("udpFragmentEnabled", false),
             confirmDelete = settingsJson.optBoolean("confirmDelete", true),
             allowInsecureSubscriptionCertificates = settingsJson.optBoolean("allowInsecureSubscriptionCertificates", false),
-            themeMode = settingsJson.optString("themeMode", "dark").takeIf { it in setOf("system", "dark", "light") } ?: "dark",
+            themeMode = settingsJson.optString("themeMode", "dark").takeIf { it in setOf("system", "dark", "light", "green", "dendi", "amoled") } ?: "dark",
+            materialYouEnabled = settingsJson.optBoolean("materialYouEnabled", false),
+            connectionStyle = settingsJson.optString("connectionStyle", "classic").takeIf { it in setOf("classic", "compact") } ?: "classic",
+            pinConnectionButton = settingsJson.optBoolean("pinConnectionButton", true),
+            hapticsEnabled = settingsJson.optBoolean("hapticsEnabled", true),
+            logRetentionHours = settingsJson.optInt("logRetentionHours", 168).takeIf { it in setOf(0, 1, 6, 24, 168) } ?: 168,
             routeRules = (settingsJson.optJSONArray("routeRules") ?: JSONArray()).let { array ->
                 (0 until minOf(array.length(), 100)).mapNotNull { i ->
                     val item = array.optJSONObject(i) ?: return@mapNotNull null

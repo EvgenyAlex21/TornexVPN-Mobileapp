@@ -18,6 +18,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.Slider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,22 +49,34 @@ internal object TornexEventLog {
     private const val KEY = "entries"
     private const val MAX_ENTRIES = 150
 
-    @Synchronized
-    fun load(context: Context): List<String> = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        .getString(KEY, "").orEmpty().lineSequence().filter { it.isNotBlank() }.toList().takeLast(MAX_ENTRIES).reversed()
+    private fun parseTimestamp(entry: String): Long? = entry.substringBefore('|').toLongOrNull()
+    private fun displayEntry(entry: String): String = if (parseTimestamp(entry) != null) entry.substringAfter('|') else entry
 
     @Synchronized
-    fun append(context: Context, message: String): List<String> {
+    fun load(context: Context, retentionHours: Int = 168): List<String> {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY, "").orEmpty().lineSequence().filter { it.isNotBlank() }.toList()
+        val cutoff = if (retentionHours <= 0) Long.MIN_VALUE else System.currentTimeMillis() - retentionHours.coerceIn(1, 24 * 30) * 3_600_000L
+        val retained = raw.filter { entry -> parseTimestamp(entry)?.let { it >= cutoff } ?: true }.takeLast(MAX_ENTRIES)
+        if (retained != raw) prefs.edit().putString(KEY, retained.joinToString("\n")).apply()
+        return retained.map(::displayEntry).reversed()
+    }
+
+    @Synchronized
+    fun append(context: Context, message: String, retentionHours: Int = 168): List<String> {
         val safe = message.replace(Regex("[\\r\\n\\t]+"), " ")
             .replace(Regex("(?i)\\b(?:https?|vless|vmess|trojan|ss|socks5|hysteria2|tuic|anytls)://\\S+"), "<ссылка скрыта>")
             .take(240)
-        val stamp = SimpleDateFormat("dd.MM HH:mm:ss", Locale.getDefault()).format(Date())
-        val old = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, "").orEmpty()
-            .lineSequence().filter { it.isNotBlank() }.toMutableList()
-        old += "$stamp  $safe"
-        val next = old.takeLast(MAX_ENTRIES).joinToString("\n")
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, next).apply()
-        return next.lineSequence().filter { it.isNotBlank() }.toList().reversed()
+        val now = System.currentTimeMillis()
+        val stamp = SimpleDateFormat("dd.MM HH:mm:ss", Locale.getDefault()).format(Date(now))
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY, "").orEmpty().lineSequence().filter { it.isNotBlank() }.toMutableList()
+        val cutoff = if (retentionHours <= 0) Long.MIN_VALUE else now - retentionHours.coerceIn(1, 24 * 30) * 3_600_000L
+        val retained = raw.filter { entry -> parseTimestamp(entry)?.let { it >= cutoff } ?: true }
+        retained += "$now|$stamp  $safe"
+        val next = retained.takeLast(MAX_ENTRIES).joinToString("\n")
+        prefs.edit().putString(KEY, next).apply()
+        return retained.takeLast(MAX_ENTRIES).map(::displayEntry).reversed()
     }
 
     @Synchronized
@@ -198,6 +211,20 @@ internal fun SubscriptionSettingsPage(settings: AppSettings, onSettingsChange: (
     }
 }
 
+private fun parseExcludedRouteCidrs(text: String): List<String> {
+    val entries = text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.distinct().toList()
+    require(entries.size <= 64) { "Можно исключить не более 64 CIDR-сетей" }
+    entries.forEach { cidr ->
+        require(cidr.count { it == '/' } == 1) { "Некорректный CIDR: $cidr" }
+        val ipText = cidr.substringBefore('/')
+        val prefix = cidr.substringAfter('/').toIntOrNull()
+            ?: throw IllegalArgumentException("Некорректная маска CIDR: $cidr")
+        val byteCount = IpLiteralParser.parse(ipText).address.size
+        require(prefix in 0..(byteCount * 8)) { "Маска CIDR вне диапазона: $cidr" }
+    }
+    return entries
+}
+
 @Composable
 internal fun TrafficSettingsPage(settings: AppSettings, onSettingsChange: (AppSettings) -> Unit, onBack: () -> Unit, onCopy: (String, String) -> Unit = { _, _ -> }) {
     var mtuText by remember(settings.mtu) { mutableStateOf(settings.mtu.toString()) }
@@ -221,6 +248,8 @@ internal fun TrafficSettingsPage(settings: AppSettings, onSettingsChange: (AppSe
     var proxyPasswordText by remember(settings.localProxyPassword) { mutableStateOf(settings.localProxyPassword) }
     var dnsError by remember { mutableStateOf<String?>(null) }
     var proxyError by remember { mutableStateOf<String?>(null) }
+    var excludedRoutesText by remember(settings.excludedRouteCidrs) { mutableStateOf(settings.excludedRouteCidrs.joinToString("\n")) }
+    var excludedRoutesError by remember { mutableStateOf<String?>(null) }
     val dnsValues = listOf("prefer_ipv4", "prefer_ipv6", "ipv4_only", "ipv6_only")
     val dnsLabels = listOf("IPv4 приоритет", "IPv6 приоритет", "Только IPv4", "Только IPv6")
     val domainValues = listOf("as_is", "ip_if_non_match", "ip_on_demand")
@@ -396,6 +425,29 @@ internal fun TrafficSettingsPage(settings: AppSettings, onSettingsChange: (AppSe
             NxSegmented(listOf("Через VPN", "Напрямую", "Блокировать"), listOf("proxy", "direct", "reject").indexOf(settings.quicMode).coerceAtLeast(0)) { onSettingsChange(settings.copy(quicMode = listOf("proxy", "direct", "reject")[it], sniffingEnabled = if (it == 0) settings.sniffingEnabled else true)) }
         }
         NxCard {
+            Text("UDP и исключённые маршруты", color = Nx.Text, fontWeight = FontWeight.SemiBold)
+            NxSwitchRow(
+                "Блокировать весь UDP",
+                "Добавляет sing-box reject rule для UDP. Может отключить QUIC, DNS-over-UDP, игры и голосовые звонки; включайте только при необходимости.",
+                settings.blockUdpTraffic,
+                { onSettingsChange(settings.copy(blockUdpTraffic = it)) }
+            )
+            Text("Исключить CIDR из TUN", color = Nx.Text, fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = 8.dp))
+            Text("По одному IPv4/IPv6 CIDR на строку. Эти сети не перехватываются TUN и идут через физическую сеть.", color = Nx.Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 3.dp, bottom = 6.dp))
+            OutlinedTextField(
+                value = excludedRoutesText,
+                onValueChange = { excludedRoutesText = it.take(4096); excludedRoutesError = null },
+                modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 6,
+                label = { Text("192.168.0.0/16\n10.0.0.0/8\nfd00::/8") }, colors = nxFieldColors()
+            )
+            excludedRoutesError?.let { Text(it, color = Nx.Red, fontSize = 11.sp) }
+            NxPrimaryButton("Сохранить исключения", {
+                runCatching { parseExcludedRouteCidrs(excludedRoutesText) }
+                    .onSuccess { onSettingsChange(settings.copy(excludedRouteCidrs = it)); excludedRoutesError = null }
+                    .onFailure { excludedRoutesError = it.message ?: "Некорректный CIDR" }
+            }, Modifier.fillMaxWidth())
+        }
+        NxCard {
             Text("Тип TLS-фрагментации", color = Nx.Text, fontWeight = FontWeight.SemiBold)
             NxSegmented(listOf("TLS record", "Client hello"), if (settings.tlsFragmentMode == "record") 0 else 1) { onSettingsChange(settings.copy(tlsFragmentMode = if (it == 0) "record" else "hello", tlsRecordFragment = true)) }
             Text("Фрагментация применяется только к outbound с TLS и поддержкой параметров ядра sing-box. Отдельная произвольная фрагментация UDP/IP из V2RayTun не переносится в sing-box как фиктивная опция.", color = Nx.Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
@@ -404,7 +456,8 @@ internal fun TrafficSettingsPage(settings: AppSettings, onSettingsChange: (AppSe
 }
 
 @Composable
-internal fun AppPreferencesPage(settings: AppSettings, onSettingsChange: (AppSettings) -> Unit, onOpenAppDetails: () -> Unit, onOpenVpnSettings: () -> Unit, onRequestBatteryExemption: () -> Unit, batteryOptimizationIgnored: Boolean, onBack: () -> Unit) {
+internal fun AppPreferencesPage(settings: AppSettings, onSettingsChange: (AppSettings) -> Unit, onRequestQuickSettingsTile: () -> Unit, onOpenAppDetails: () -> Unit, onOpenVpnSettings: () -> Unit, onRequestBatteryExemption: () -> Unit, batteryOptimizationIgnored: Boolean, onBack: () -> Unit) {
+    var fontScalePreview by remember(settings.uiFontScale) { mutableStateOf(settings.uiFontScale) }
     FeaturePage("Настройки приложения", "Поведение Tornex и отображение", onBack) {
         NxCard {
             NxSwitchRow("Автоподключение при запуске", "Подключиться к выбранному профилю после открытия Tornex. Это не гарантирует автозапуск после перезагрузки телефона.", settings.autoConnectOnLaunch, { onSettingsChange(settings.copy(autoConnectOnLaunch = it)) })
@@ -435,20 +488,58 @@ internal fun AppPreferencesPage(settings: AppSettings, onSettingsChange: (AppSet
             Text("Фоновая работа Android", color = Nx.Text, fontWeight = FontWeight.SemiBold)
             Text("Для автоматического запуска после перезагрузки включите Tornex в системном разделе Always-on VPN. Для блокировки трафика вне VPN отдельно включите системный Kill switch. Android управляет этими параметрами; приложение не может включить их скрытно.", color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp, bottom = 10.dp))
             NxGhostButton("Настройки Always-on VPN / Kill switch", onOpenVpnSettings, Modifier.fillMaxWidth())
+            NxGhostButton("Добавить плитку в быстрые настройки", onRequestQuickSettingsTile, Modifier.fillMaxWidth())
             NxGhostButton("Открыть настройки батареи", onRequestBatteryExemption, Modifier.fillMaxWidth())
             Text(if (batteryOptimizationIgnored) "Оптимизация батареи для Tornex отключена." else "Оптимизация батареи активна. Android или оболочка производителя могут ограничивать фоновую работу VPN.", color = Nx.Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
             NxGhostButton("Открыть сведения о Tornex", onOpenAppDetails, Modifier.fillMaxWidth())
         }
         NxCard {
             Text("Тема интерфейса", color = Nx.Text, fontWeight = FontWeight.SemiBold)
-            NxSegmented(listOf("Системная", "Тёмная", "Светлая"), listOf("system", "dark", "light").indexOf(settings.themeMode).coerceAtLeast(0)) {
-                onSettingsChange(settings.copy(themeMode = listOf("system", "dark", "light")[it]))
+            val themes = listOf("Системная", "Тёмная", "Светлая", "Зелёная", "Dendi", "AMOLED")
+            val themeValues = listOf("system", "dark", "light", "green", "dendi", "amoled")
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                themes.forEachIndexed { index, label ->
+                    NxCard(onClick = { onSettingsChange(settings.copy(themeMode = themeValues[index], materialYouEnabled = settings.materialYouEnabled && themeValues[index] in setOf("system", "dark", "light"))) }, padding = 10,
+                        borderColor = if (settings.themeMode == themeValues[index]) Nx.Violet else Nx.Line) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(label, color = Nx.Text, modifier = Modifier.weight(1f))
+                            if (settings.themeMode == themeValues[index]) NxPill("ВЫБРАНА", Nx.Green)
+                        }
+                    }
+                }
             }
-            Text("Размер шрифта", color = Nx.Text, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp))
-            NxSegmented(listOf("85%", "100%", "115%", "130%"), listOf(0.85f, 1.0f, 1.15f, 1.3f).indexOf(settings.uiFontScale).coerceAtLeast(0)) {
-                onSettingsChange(settings.copy(uiFontScale = listOf(0.85f, 1.0f, 1.15f, 1.3f)[it]))
+            NxSwitchRow("Material You", "Использовать системную динамическую палитру Android 12+ для системной, светлой и тёмной тем.", settings.materialYouEnabled, { onSettingsChange(settings.copy(materialYouEnabled = it)) }, enabled = android.os.Build.VERSION.SDK_INT >= 31 && settings.themeMode in setOf("system", "dark", "light"))
+            Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Размер текста", color = Nx.Text, fontWeight = FontWeight.SemiBold)
+                Text("${(fontScalePreview * 100).toInt()}%", color = Nx.Violet, fontWeight = FontWeight.Bold)
             }
-            Text("Язык интерфейса: русский. Английский перевод пока не включён, поэтому недоступный переключатель языка не показывается.", color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+            Slider(
+                value = fontScalePreview,
+                onValueChange = { fontScalePreview = it },
+                onValueChangeFinished = { onSettingsChange(settings.copy(uiFontScale = (fontScalePreview * 100).toInt() / 100f)) },
+                valueRange = 0.85f..1.30f,
+                steps = 8
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Меньше", color = Nx.Muted, fontSize = 10.sp)
+                Text("Больше", color = Nx.Muted, fontSize = 10.sp)
+            }
+            Text("Стиль главного экрана", color = Nx.Text, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp))
+            NxSegmented(listOf("Классический", "Компактный"), if (settings.connectionStyle == "compact") 1 else 0) {
+                onSettingsChange(settings.copy(connectionStyle = if (it == 0) "classic" else "compact"))
+            }
+            NxSwitchRow("Закрепить кнопку подключения", "В классическом режиме кнопка подключения остаётся закреплённой при прокрутке главного экрана.", settings.pinConnectionButton, { onSettingsChange(settings.copy(pinConnectionButton = it)) })
+            NxSwitchRow("Виброотклик", "Короткая тактильная обратная связь на основных кнопках и переключателях Tornex.", settings.hapticsEnabled, { onSettingsChange(settings.copy(hapticsEnabled = it)) })
+            Text("Язык интерфейса: русский. Другие переводы пока отсутствуют — переключатель не показывается, чтобы не имитировать локализацию.", color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+        }
+        NxCard {
+            Text("Хранение журнала", color = Nx.Text, fontWeight = FontWeight.SemiBold)
+            val retentionValues = listOf(0, 1, 6, 24, 168)
+            val retentionLabels = listOf("Всегда", "1 час", "6 часов", "24 часа", "7 дней")
+            NxSegmented(retentionLabels, retentionValues.indexOf(settings.logRetentionHours).coerceAtLeast(0)) {
+                onSettingsChange(settings.copy(logRetentionHours = retentionValues[it]))
+            }
+            Text("Срок ограничивает хранимые события приложения; технические журналы Android и ядра могут подчиняться собственным правилам.", color = Nx.Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 5.dp))
         }
     }
 }
@@ -459,12 +550,21 @@ internal fun UrlSchemesPage(onBack: () -> Unit, onCopy: (String, String) -> Unit
         "Импорт конфигурации" to "v2raytun://import/{CONFIG_KEY}",
         "Импорт подписки" to "v2raytun://import/{URL}",
         "Импорт Tornex (текст/URL)" to "tornex://import?url={URL_ENCODED}",
+        "INCY: импорт Base64" to "incy://import/{BASE64_TEXT}",
+        "INCY: добавить подписку" to "incy://add/{URL_ENCODED_HTTPS_URL}",
         "Импорт rule-set" to "v2raytun://import-ruleset/{URL_ENCODED}",
         "Импорт правил маршрутизации" to "v2raytun://import_route/{BASE64_JSON}",
+        "INCY: добавить маршруты" to "incy://routing/add/{BASE64_JSON}",
+        "INCY: добавить и применить маршруты" to "incy://routing/onadd/{BASE64_JSON}",
         "Подключить" to "tornex://control/start",
+        "Открыть и подключить (INCY)" to "incy://open",
+        "Подключить (INCY)" to "incy://connect",
         "Отключить" to "tornex://control/stop",
+        "Отключить (INCY)" to "incy://disconnect",
+        "Закрыть соединение (INCY)" to "incy://close",
         "Перезапустить службу" to "tornex://control/restart",
         "Переключить VPN" to "tornex://control/toggle",
+        "Переключить VPN (INCY)" to "incy://toggle",
         "Обновить подписки" to "tornex://control/update"
     )
     FeaturePage("Схемы URL", "Скопируйте ссылку для внешнего запуска Tornex", onBack) {
