@@ -43,7 +43,7 @@ class SingBoxConfigBuilderTest {
         assertEquals("9.9.9.9", bootstrap.getString("server"))
         assertEquals(853, bootstrap.getInt("server_port"))
         assertEquals("dns.quad9.net", bootstrap.getJSONObject("tls").getString("server_name"))
-        assertEquals("direct", bootstrap.getString("detour"))
+        assertFalse(bootstrap.has("detour"))
         assertEquals("https", remote.getString("type"))
         assertEquals("proxy", remote.getString("detour"))
         assertEquals("remote-dns", config.getJSONObject("dns").getString("final"))

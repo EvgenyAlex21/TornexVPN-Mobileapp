@@ -251,6 +251,17 @@ internal fun SettingsScreen(
                 }
             }
         }
+        item {
+            NxCard {
+                NxSwitchRow(
+                    "Автопроверка серверов",
+                    if (snapshot.settings.autoPingServers) "Проверять все серверы при запуске и после обновления подписок" else "Выключено — проверяйте вручную на вкладке «Серверы»",
+                    snapshot.settings.autoPingServers,
+                    onChange = { onSettingsChange(snapshot.settings.copy(autoPingServers = it)) },
+                    enabled = snapshot.nodes.isNotEmpty()
+                )
+            }
+        }
         item { NxSectionLabel("Резервная копия") }
         item {
             NxCard {

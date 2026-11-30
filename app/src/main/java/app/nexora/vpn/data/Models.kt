@@ -45,7 +45,13 @@ data class AppSettings(
     /** This is a preference only; never claim system-level protection until native support is tested. */
     val killSwitchRequested: Boolean = false,
     /** Background HTTPS subscription refresh, scheduled no more frequently than once per 24 hours. */
-    val autoRefreshSubscriptions: Boolean = false
+    val autoRefreshSubscriptions: Boolean = false,
+    /** Check all known endpoints on launch and after a subscription refresh. */
+    val autoPingServers: Boolean = false,
+    /** default = favourites/name, ping = fastest measured TCP endpoint first, name = alphabetical. */
+    val serverSortOrder: String = "default",
+    /** all / fast (≤100 ms) / medium (101–200 ms) / slow (>200 ms) / untested. */
+    val serverPingFilter: String = "all"
 )
 
 data class AppSnapshot(

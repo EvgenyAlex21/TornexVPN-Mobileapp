@@ -252,8 +252,11 @@ class EncryptedProfileStore(private val directory: File) {
             put("bypassLan", snapshot.settings.bypassLan)
             put("killSwitchRequested", snapshot.settings.killSwitchRequested)
             put("autoRefreshSubscriptions", snapshot.settings.autoRefreshSubscriptions)
+            put("autoPingServers", snapshot.settings.autoPingServers)
+            put("serverSortOrder", normalizeStoredServerSortOrder(snapshot.settings.serverSortOrder))
+            put("serverPingFilter", normalizeStoredPingFilter(snapshot.settings.serverPingFilter))
         }
-        root.put("schemaVersion", 4)
+        root.put("schemaVersion", 5)
         root.put("nodes", nodes)
         root.put("subscriptions", subscriptions)
         root.put("settings", settings)
@@ -266,6 +269,17 @@ class EncryptedProfileStore(private val directory: File) {
         return (0 until minOf(array.length(), limit)).mapNotNull { index ->
             array.optString(index).trim().lowercase().takeIf(validator)
         }.distinct()
+    }
+
+    private fun normalizeStoredServerSortOrder(value: String): String = when (value.trim().lowercase()) {
+        "ping" -> "ping"
+        "name" -> "name"
+        else -> "default"
+    }
+
+    private fun normalizeStoredPingFilter(value: String): String = when (value.trim().lowercase()) {
+        "fast", "medium", "slow", "untested" -> value.trim().lowercase()
+        else -> "all"
     }
 
     private fun normalizeStoredDnsMode(value: String): String = when (value.trim().lowercase()) {
@@ -283,7 +297,7 @@ class EncryptedProfileStore(private val directory: File) {
     private fun decodeSnapshot(raw: String): AppSnapshot {
         val root = JSONObject(raw)
         val schemaVersion = root.optInt("schemaVersion", -1)
-        require(schemaVersion in 1..4) { "Неподдерживаемая версия хранилища" }
+        require(schemaVersion in 1..5) { "Неподдерживаемая версия хранилища" }
         val nodes = mutableListOf<NodeProfile>()
         val nodeArray = root.optJSONArray("nodes") ?: JSONArray()
         for (i in 0 until nodeArray.length()) {
@@ -339,7 +353,10 @@ class EncryptedProfileStore(private val directory: File) {
             autoReconnect = settingsJson.optBoolean("autoReconnect", true),
             bypassLan = settingsJson.optBoolean("bypassLan", true),
             killSwitchRequested = settingsJson.optBoolean("killSwitchRequested", false),
-            autoRefreshSubscriptions = settingsJson.optBoolean("autoRefreshSubscriptions", false)
+            autoRefreshSubscriptions = settingsJson.optBoolean("autoRefreshSubscriptions", false),
+            autoPingServers = settingsJson.optBoolean("autoPingServers", false),
+            serverSortOrder = normalizeStoredServerSortOrder(settingsJson.optString("serverSortOrder", "default")),
+            serverPingFilter = normalizeStoredPingFilter(settingsJson.optString("serverPingFilter", "all"))
         )
         val selected = root.optString("selectedNodeId").takeUnless { it.isBlank() || it == "null" }
         return AppSnapshot(nodes, subscriptions, settings, selected).also(::validateSnapshot)

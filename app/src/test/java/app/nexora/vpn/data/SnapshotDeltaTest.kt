@@ -50,6 +50,20 @@ class SnapshotDeltaTest {
     }
 
     @Test
+    fun unrelatedSettingsEditPreservesAutoPingPreferenceFromLatestSnapshot() {
+        val base = AppSnapshot(settings = AppSettings(autoPingServers = false))
+        val edited = base.copy(settings = base.settings.copy(dnsMode = "quad9", serverSortOrder = "ping"))
+        val latest = base.copy(settings = base.settings.copy(autoPingServers = true, serverPingFilter = "fast"))
+
+        val result = SnapshotDelta.rebase(base, edited, latest)
+
+        assertEquals("quad9", result.settings.dnsMode)
+        assertTrue(result.settings.autoPingServers)
+        assertEquals("ping", result.settings.serverSortOrder)
+        assertEquals("fast", result.settings.serverPingFilter)
+    }
+
+    @Test
     fun removingSubscriptionAlsoRemovesNodesAddedByConcurrentRefresh() {
         val originalNode = NodeProfile(
             id = "node-1", name = "One", protocol = "VLESS", host = "one.example",

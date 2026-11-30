@@ -32,6 +32,7 @@ class EndpointProbeTest {
         result as EndpointProbeResult.TcpReachable
         assertEquals(12L, result.dnsMillis)
         assertEquals(12L, result.connectMillis)
+        assertEquals(12L, result.latencyMillisOrNull())
     }
 
     @Test
@@ -44,6 +45,7 @@ class EndpointProbeTest {
         )
 
         assertTrue(result is EndpointProbeResult.DnsResolved)
+        assertEquals(null, result.latencyMillisOrNull())
         assertFalse(tcpCalled)
     }
 

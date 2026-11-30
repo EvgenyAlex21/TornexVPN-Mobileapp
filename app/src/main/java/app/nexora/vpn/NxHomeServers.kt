@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -36,6 +38,7 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -261,17 +264,41 @@ internal fun ServersScreen(
     onSelect: (NodeProfile) -> Unit,
     onFavorite: (NodeProfile) -> Unit,
     onDelete: (NodeProfile) -> Unit,
-    probingNodeId: String?,
+    probingNodeIds: Set<String>,
+    isProbingAll: Boolean,
+    probeAllProgress: Int,
     probeResults: Map<String, String>,
+    pingMsByNode: Map<String, Long>,
+    sortMode: String,
+    onSortModeChange: (String) -> Unit,
+    pingFilter: String,
+    onPingFilterChange: (String) -> Unit,
     onProbe: (NodeProfile) -> Unit,
+    onProbeAll: () -> Unit,
     onImport: () -> Unit,
     onScanQr: () -> Unit,
     onQr: (NodeProfile) -> Unit
 ) {
-    val filtered = snapshot.nodes.filter {
+    val queryFiltered = snapshot.nodes.filter {
         it.name.contains(query, true) || it.host.contains(query, true) || it.protocol.contains(query, true)
     }
-    val order = compareByDescending<NodeProfile> { it.favorite }.thenBy { it.name.lowercase() }
+    val filtered = queryFiltered.filter { node ->
+        val ping = pingMsByNode[node.id]
+        when (pingFilter) {
+            "fast" -> ping != null && ping <= 100L
+            "medium" -> ping != null && ping in 101L..200L
+            "slow" -> ping != null && ping > 200L
+            "untested" -> ping == null
+            else -> true
+        }
+    }
+    val order: Comparator<NodeProfile> = when (sortMode) {
+        "ping" -> compareBy<NodeProfile> { pingMsByNode[it.id] ?: Long.MAX_VALUE }
+            .thenByDescending { it.favorite }
+            .thenBy { it.name.lowercase() }
+        "name" -> compareBy<NodeProfile> { it.name.lowercase() }
+        else -> compareByDescending<NodeProfile> { it.favorite }.thenBy { it.name.lowercase() }
+    }
     val byId = filtered.associateBy { it.id }
     val sections = snapshot.subscriptions.mapNotNull { sub ->
         val list = sub.nodeIds.mapNotNull { byId[it] }.sortedWith(order)
@@ -279,6 +306,7 @@ internal fun ServersScreen(
     }
     val knownSubscriptionIds = snapshot.subscriptions.map { it.id }.toSet()
     val standalone = filtered.filter { it.subscriptionId == null || it.subscriptionId !in knownSubscriptionIds }.sortedWith(order)
+    val measured = snapshot.nodes.count { it.id in pingMsByNode }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -286,7 +314,7 @@ internal fun ServersScreen(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
-            NxScreenTitle("Серверы", "${snapshot.nodes.size} серверов · ${snapshot.subscriptions.size} подписок")
+            NxScreenTitle("Серверы", "${snapshot.nodes.size} серверов · ${snapshot.subscriptions.size} подписок · замеров: $measured")
         }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
@@ -295,13 +323,65 @@ internal fun ServersScreen(
             }
         }
         item {
+            NxPrimaryButton(
+                text = when {
+                    isProbingAll -> "Проверяем серверы: $probeAllProgress/${snapshot.nodes.size}"
+                    probingNodeIds.isNotEmpty() -> "Идёт проверка сервера…"
+                    else -> "Проверить все серверы (${snapshot.nodes.size})"
+                },
+                onClick = onProbeAll,
+                modifier = Modifier.fillMaxWidth(),
+                enabled = snapshot.nodes.isNotEmpty() && !isProbingAll && probingNodeIds.isEmpty(),
+                icon = Icons.Default.Search
+            )
+        }
+        item {
             NxSearchField(query, onQueryChange, "Поиск по названию, адресу или протоколу", Icons.Default.Search)
+        }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Сортировка", fontSize = 11.sp, color = Nx.Muted, fontWeight = FontWeight.SemiBold)
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(selected = sortMode == "default", onClick = { onSortModeChange("default") }, label = { Text("Избранные") })
+                    FilterChip(selected = sortMode == "ping", onClick = { onSortModeChange("ping") }, label = { Text("По пингу") })
+                    FilterChip(selected = sortMode == "name", onClick = { onSortModeChange("name") }, label = { Text("По имени") })
+                }
+            }
+        }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Фильтр по задержке", fontSize = 11.sp, color = Nx.Muted, fontWeight = FontWeight.SemiBold)
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(selected = pingFilter == "all", onClick = { onPingFilterChange("all") }, label = { Text("Все") })
+                    FilterChip(selected = pingFilter == "fast", onClick = { onPingFilterChange("fast") }, label = { Text("≤100 мс") })
+                    FilterChip(selected = pingFilter == "medium", onClick = { onPingFilterChange("medium") }, label = { Text("101–200 мс") })
+                    FilterChip(selected = pingFilter == "slow", onClick = { onPingFilterChange("slow") }, label = { Text(">200 мс") })
+                    FilterChip(selected = pingFilter == "untested", onClick = { onPingFilterChange("untested") }, label = { Text("Без замера") })
+                }
+            }
+            Text(
+                "Для TCP-протоколов отображается время установки TCP-соединения. Для UDP проверяется DNS; такой результат не выдаётся за ping.",
+                fontSize = 10.sp, color = Nx.Muted, modifier = Modifier.padding(start = 4.dp, top = 2.dp)
+            )
         }
         if (filtered.isEmpty()) {
             item {
                 Column(Modifier.fillMaxWidth().padding(top = 48.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.Default.Router, null, tint = Nx.Muted, modifier = Modifier.size(44.dp))
-                    Text(if (snapshot.nodes.isEmpty()) "Серверов ещё нет" else "Ничего не найдено", fontWeight = FontWeight.SemiBold, color = Nx.Text)
+                    Text(
+                        when {
+                            snapshot.nodes.isEmpty() -> "Серверов ещё нет"
+                            queryFiltered.isEmpty() -> "Ничего не найдено"
+                            else -> "Нет серверов с таким результатом ping"
+                        },
+                        fontWeight = FontWeight.SemiBold, color = Nx.Text
+                    )
                     Text("VLESS, VMess, Trojan, Shadowsocks, Hysteria2, TUIC, AnyTLS, SOCKS и WireGuard .conf", color = Nx.Muted, fontSize = 12.sp)
                 }
             }
@@ -317,13 +397,23 @@ internal fun ServersScreen(
                 }
             }
             items(nodes, key = { "n-${it.id}" }) { node ->
-                ServerRow(node, node.id == snapshot.selectedNodeId, { onSelect(node) }, { onFavorite(node) }, { onDelete(node) }, probingNodeId == node.id, probeResults[node.id], { onProbe(node) }, { onQr(node) })
+                ServerRow(
+                    node, node.id == snapshot.selectedNodeId,
+                    { onSelect(node) }, { onFavorite(node) }, { onDelete(node) },
+                    node.id in probingNodeIds, probeResults[node.id], pingMsByNode[node.id],
+                    { onProbe(node) }, { onQr(node) }
+                )
             }
         }
         if (standalone.isNotEmpty()) {
             if (sections.isNotEmpty()) item(key = "standalone-title") { NxSectionLabel("Отдельные серверы", Modifier.padding(top = 8.dp)) }
             items(standalone, key = { "n-${it.id}" }) { node ->
-                ServerRow(node, node.id == snapshot.selectedNodeId, { onSelect(node) }, { onFavorite(node) }, { onDelete(node) }, probingNodeId == node.id, probeResults[node.id], { onProbe(node) }, { onQr(node) })
+                ServerRow(
+                    node, node.id == snapshot.selectedNodeId,
+                    { onSelect(node) }, { onFavorite(node) }, { onDelete(node) },
+                    node.id in probingNodeIds, probeResults[node.id], pingMsByNode[node.id],
+                    { onProbe(node) }, { onQr(node) }
+                )
             }
         }
     }
@@ -338,6 +428,7 @@ private fun ServerRow(
     onDelete: () -> Unit,
     isProbing: Boolean,
     probeSummary: String?,
+    pingMs: Long?,
     onProbe: () -> Unit,
     onQr: () -> Unit
 ) {
@@ -357,6 +448,18 @@ private fun ServerRow(
                     if (selected) {
                         Spacer(Modifier.width(6.dp))
                         Icon(Icons.Default.CheckCircle, null, tint = Nx.Violet, modifier = Modifier.size(16.dp))
+                    }
+                    if (pingMs != null) {
+                        Spacer(Modifier.width(6.dp))
+                        val pingColor = when {
+                            pingMs <= 100L -> Nx.Green
+                            pingMs <= 200L -> Nx.Amber
+                            else -> Nx.Red
+                        }
+                        NxPill("${pingMs}мс", pingColor)
+                    } else if (isProbing) {
+                        Spacer(Modifier.width(6.dp))
+                        NxPill("…", Nx.Amber)
                     }
                 }
                 Text(node.endpointLabel(), fontSize = 11.sp, color = Nx.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)

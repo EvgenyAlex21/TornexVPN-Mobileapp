@@ -100,6 +100,12 @@ object EndpointProbe {
         ((endNanos - startNanos).coerceAtLeast(0L) / 1_000_000L)
 }
 
+/** A comparable endpoint latency exists only for a completed TCP handshake. */
+fun EndpointProbeResult.latencyMillisOrNull(): Long? = when (this) {
+    is EndpointProbeResult.TcpReachable -> connectMillis
+    is EndpointProbeResult.DnsResolved, is EndpointProbeResult.Failed -> null
+}
+
 fun EndpointProbeResult.toUiText(): String = when (this) {
     is EndpointProbeResult.TcpReachable -> "TCP ${connectMillis} мс · DNS ${dnsMillis} мс · $resolvedAddress"
     is EndpointProbeResult.DnsResolved -> "DNS ${dnsMillis} мс · $resolvedAddress · UDP-порт не проверен"

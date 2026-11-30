@@ -114,6 +114,9 @@ object SnapshotDelta {
         autoReconnect = if (edited.autoReconnect != base.autoReconnect) edited.autoReconnect else latest.autoReconnect,
         bypassLan = if (edited.bypassLan != base.bypassLan) edited.bypassLan else latest.bypassLan,
         killSwitchRequested = if (edited.killSwitchRequested != base.killSwitchRequested) edited.killSwitchRequested else latest.killSwitchRequested,
-        autoRefreshSubscriptions = if (edited.autoRefreshSubscriptions != base.autoRefreshSubscriptions) edited.autoRefreshSubscriptions else latest.autoRefreshSubscriptions
+        autoRefreshSubscriptions = if (edited.autoRefreshSubscriptions != base.autoRefreshSubscriptions) edited.autoRefreshSubscriptions else latest.autoRefreshSubscriptions,
+        autoPingServers = if (edited.autoPingServers != base.autoPingServers) edited.autoPingServers else latest.autoPingServers,
+        serverSortOrder = if (edited.serverSortOrder != base.serverSortOrder) edited.serverSortOrder else latest.serverSortOrder,
+        serverPingFilter = if (edited.serverPingFilter != base.serverPingFilter) edited.serverPingFilter else latest.serverPingFilter
     )
 }

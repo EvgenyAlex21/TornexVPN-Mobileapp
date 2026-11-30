@@ -45,7 +45,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Public
@@ -115,6 +114,7 @@ import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 import app.tornex.vpn.diagnostics.EndpointProbe
 import app.tornex.vpn.diagnostics.toUiText
+import app.tornex.vpn.diagnostics.latencyMillisOrNull
 import app.tornex.vpn.engine.LibboxConfigValidator
 import app.tornex.vpn.engine.LibboxRuntimeInitializer
 import app.tornex.vpn.engine.config.SingBoxConfigBuilder
@@ -127,8 +127,12 @@ import app.tornex.vpn.platform.VpnRuntimeStatus
 import app.tornex.vpn.platform.VpnConfigFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.InputStream
 import java.util.UUID
@@ -242,8 +246,12 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
     var backupPassphrase by remember { mutableStateOf("") }
     var backupPassphraseConfirm by remember { mutableStateOf("") }
     var refreshingSubscriptionId by remember { mutableStateOf<String?>(null) }
-    var probingNodeId by remember { mutableStateOf<String?>(null) }
+    var probingNodeIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var isProbingAll by remember { mutableStateOf(false) }
+    var probeAllProgress by remember { mutableStateOf(0) }
     var probeResults by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var pingMsByNode by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
+    var lastSubscriptionPingStamp by remember { mutableStateOf<List<Pair<String, Long>>?>(null) }
     var trafficStats by remember { mutableStateOf(TrafficUiState()) }
     var vpnLatencyMs by remember { mutableStateOf<Long?>(null) }
     var nodePendingDelete by remember { mutableStateOf<NodeProfile?>(null) }
@@ -408,15 +416,63 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
         onDispose { runCatching { context.unregisterReceiver(receiver) } }
     }
 
+    fun recordProbeResult(nodeId: String, result: app.tornex.vpn.diagnostics.EndpointProbeResult) {
+        probeResults = probeResults + (nodeId to result.toUiText())
+        val measuredPing = result.latencyMillisOrNull()
+        pingMsByNode = if (measuredPing != null) pingMsByNode + (nodeId to measuredPing) else pingMsByNode - nodeId
+    }
+
     fun startEndpointProbe(node: NodeProfile) {
-        if (probingNodeId != null) return
-        probingNodeId = node.id
+        if (isProbingAll || probingNodeIds.isNotEmpty()) return
+        probingNodeIds = probingNodeIds + node.id
         scope.launch {
-            val summary = runCatching {
-                withContext(Dispatchers.IO) { EndpointProbe.probe(node).toUiText() }
-            }.getOrElse { "Проверка не выполнена" }
-            probeResults = probeResults + (node.id to summary)
-            if (probingNodeId == node.id) probingNodeId = null
+            try {
+                val result = withContext(Dispatchers.IO) { EndpointProbe.probe(node) }
+                recordProbeResult(node.id, result)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                probeResults = probeResults + (node.id to "Ошибка: проверка не выполнена")
+                pingMsByNode = pingMsByNode - node.id
+            } finally {
+                probingNodeIds = probingNodeIds - node.id
+            }
+        }
+    }
+
+    fun startAllEndpointProbes() {
+        val nodesToProbe = snapshot.nodes.distinctBy { it.id }
+        if (nodesToProbe.isEmpty() || isProbingAll || probingNodeIds.isNotEmpty()) return
+        isProbingAll = true
+        probeAllProgress = 0
+        probingNodeIds = nodesToProbe.map { it.id }.toSet()
+        scope.launch {
+            val semaphore = Semaphore(permits = 6)
+            try {
+                nodesToProbe.map { node ->
+                    async {
+                        try {
+                            val result = semaphore.withPermit {
+                                withContext(Dispatchers.IO) {
+                                    EndpointProbe.probe(node, timeoutMillis = 2_500)
+                                }
+                            }
+                            recordProbeResult(node.id, result)
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            probeResults = probeResults + (node.id to "Ошибка: проверка не выполнена")
+                            pingMsByNode = pingMsByNode - node.id
+                        } finally {
+                            probingNodeIds = probingNodeIds - node.id
+                            probeAllProgress += 1
+                        }
+                    }
+                }.awaitAll()
+            } finally {
+                probingNodeIds = emptySet()
+                isProbingAll = false
+            }
         }
     }
 
@@ -545,6 +601,7 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
             webPageUrl = fetched.webPageUrl
         )
         commitSnapshot(next)
+        if (next.settings.autoPingServers) startAllEndpointProbes()
         return next.subscriptions.first { it.id == currentSubscription.id }.nodeIds.size
     }
 
@@ -593,6 +650,21 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
         }
     }
 
+    LaunchedEffect(isLoaded, vaultAvailable, snapshot.settings.autoPingServers, snapshot.nodes.map { it.id }) {
+        if (isLoaded && vaultAvailable && snapshot.settings.autoPingServers && snapshot.nodes.isNotEmpty()) {
+            startAllEndpointProbes()
+        }
+    }
+
+    LaunchedEffect(isLoaded, snapshot.settings.autoPingServers, snapshot.subscriptions.map { it.id to it.updatedAt }) {
+        val stamp = snapshot.subscriptions.map { it.id to it.updatedAt }
+        val previous = lastSubscriptionPingStamp
+        if (isLoaded && vaultAvailable && snapshot.settings.autoPingServers && previous != null && previous != stamp) {
+            startAllEndpointProbes()
+        }
+        lastSubscriptionPingStamp = stamp
+    }
+
     val selectedNodeForProbe = snapshot.nodes.firstOrNull { it.id == snapshot.selectedNodeId }
         ?: snapshot.nodes.firstOrNull()
     LaunchedEffect(selectedNodeForProbe?.id, activeTab, vpnStatus, isLoaded) {
@@ -603,10 +675,7 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
             vpnStatus != TornexVpnService.STATE_STARTING
         if (shouldProbe && node != null) {
             while (true) {
-                val summary = runCatching {
-                    withContext(Dispatchers.IO) { EndpointProbe.probe(node).toUiText() }
-                }.getOrElse { "Проверка не выполнена" }
-                probeResults = probeResults + (node.id to summary)
+                if (!isProbingAll && probingNodeIds.isEmpty()) startEndpointProbe(node)
                 delay(30_000)
             }
         }
@@ -773,9 +842,21 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                                 saveSnapshot(snapshot.copy(nodes = snapshot.nodes.map { if (it.id == node.id) it.copy(favorite = !it.favorite) else it }))
                             },
                             onDelete = { nodePendingDelete = it },
-                            probingNodeId = probingNodeId,
+                            probingNodeIds = probingNodeIds,
+                            isProbingAll = isProbingAll,
+                            probeAllProgress = probeAllProgress,
                             probeResults = probeResults,
+                            pingMsByNode = pingMsByNode,
+                            sortMode = snapshot.settings.serverSortOrder,
+                            onSortModeChange = { value ->
+                                saveSnapshot(snapshot.copy(settings = snapshot.settings.copy(serverSortOrder = value)))
+                            },
+                            pingFilter = snapshot.settings.serverPingFilter,
+                            onPingFilterChange = { value ->
+                                saveSnapshot(snapshot.copy(settings = snapshot.settings.copy(serverPingFilter = value)))
+                            },
                             onProbe = { startEndpointProbe(it) },
+                            onProbeAll = { startAllEndpointProbes() },
                             onImport = { showImportDialog = true },
                             onScanQr = { scanProfileQr() },
                             onQr = { node -> showNodeQr(node) }

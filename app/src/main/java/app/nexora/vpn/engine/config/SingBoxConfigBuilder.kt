@@ -451,7 +451,9 @@ object SingBoxConfigBuilder {
             .put("server", address)
             .put("server_port", 853)
             .put("tls", JSONObject().put("enabled", true).put("server_name", tlsName))
-            .put("detour", "direct")
+            // Do not set detour="direct": the built-in direct outbound is empty and
+            // sing-box 1.14+ rejects DNS transports detouring through it. The resolver
+            // address is a literal IP, so bootstrap lookup does not need another DNS query.
     }
 
     private fun remoteDnsServer(detourTag: String, provider: String, tag: String = DNS_TAG): JSONObject {
