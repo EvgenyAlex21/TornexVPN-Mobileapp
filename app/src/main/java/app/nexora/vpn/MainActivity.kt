@@ -99,7 +99,7 @@ class MainActivity : ComponentActivity() {
         pendingImportText = extractImportText(intent)
         val store = EncryptedProfileStore(noBackupFilesDir)
         setContent {
-            NexoraApp(
+            TornexApp(
                 store = store,
                 initialImportText = pendingImportText,
                 onImportIntentConsumed = {
@@ -130,7 +130,7 @@ private enum class Tab(val title: String) {
     HOME("Главная"), SERVERS("Серверы"), ROUTING("Маршруты"), SETTINGS("Настройки")
 }
 
-private val NexoraColors = darkColorScheme(
+private val TornexColors = darkColorScheme(
     primary = Color(0xFF66E0C2),
     onPrimary = Color(0xFF06251F),
     secondary = Color(0xFF8DAAFF),
@@ -144,7 +144,7 @@ private val NexoraColors = darkColorScheme(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun NexoraApp(store: EncryptedProfileStore, initialImportText: String?, onImportIntentConsumed: () -> Unit) {
+private fun TornexApp(store: EncryptedProfileStore, initialImportText: String?, onImportIntentConsumed: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var snapshot by remember { mutableStateOf(AppSnapshot()) }
@@ -295,7 +295,7 @@ private fun NexoraApp(store: EncryptedProfileStore, initialImportText: String?, 
         }
     }
 
-    MaterialTheme(colorScheme = NexoraColors) {
+    MaterialTheme(colorScheme = TornexColors) {
         Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Scaffold(
                 contentWindowInsets = WindowInsets.navigationBars,
@@ -303,7 +303,7 @@ private fun NexoraApp(store: EncryptedProfileStore, initialImportText: String?, 
                     TopAppBar(
                         title = {
                             Column {
-                                Text("NEXORA", fontWeight = FontWeight.Black, letterSpacing = 2.sp, fontSize = 17.sp)
+                                Text("Tornex", fontWeight = FontWeight.Black, letterSpacing = 2.sp, fontSize = 17.sp)
                                 Text("VPN CLIENT", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 9.sp, letterSpacing = 2.sp)
                             }
                         },
@@ -858,7 +858,7 @@ private fun SettingsScreen(
             FeatureInfoCard("Сетевое ядро", "В архив не встроен бинарный sing-box/libbox. До интеграции и тестирования ядра приложение не создаёт VPN-туннель.", "Не подключено")
         }
         item {
-            FeatureInfoCard("Версия", "Tornex VPN 0.6.0 · Android 8.0+ · Kotlin / Jetpack Compose.", "Prototype")
+            FeatureInfoCard("Версия", "Tornex VPN 0.7.0 · Android 8.0+ · Kotlin / Jetpack Compose.", "Prototype")
         }
     }
 }
