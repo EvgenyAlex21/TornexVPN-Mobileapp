@@ -113,7 +113,15 @@ internal fun RoutingScreen(
                 NxSegmented(
                     options = listOf("Cloudflare", "Google", "Quad9"),
                     selectedIndex = dnsModes.indexOf(settings.dnsMode).coerceAtLeast(0),
-                    onSelect = { onSettingsChange(settings.copy(dnsMode = dnsModes[it])) }
+                    onSelect = {
+                        val selected = dnsModes[it]
+                        val (address, serverName) = when (selected) {
+                            "google" -> "8.8.8.8" to "dns.google"
+                            "quad9" -> "9.9.9.9" to "dns.quad9.net"
+                            else -> "1.1.1.1" to "cloudflare-dns.com"
+                        }
+                        onSettingsChange(settings.copy(dnsMode = selected, remoteDnsAddress = address, remoteDnsServerName = serverName))
+                    }
                 )
                 Text(
                     "Адрес VPN-сервера до запуска туннеля определяется через DoT по обычной сети. DNS из WireGuard .conf идёт через WireGuard.",

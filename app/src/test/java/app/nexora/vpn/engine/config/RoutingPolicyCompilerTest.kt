@@ -147,6 +147,24 @@ class RoutingPolicyCompilerTest {
     }
 
     @Test
+    fun customRulesCanMatchIcmpTraffic() {
+        val route = RoutingPolicyCompiler.buildRoute(
+            AppSettings(
+                bypassLan = false,
+                routeRules = listOf(
+                    app.tornex.vpn.data.TrafficRouteRule(
+                        name = "ICMP only", network = "icmp", outbound = "direct"
+                    )
+                )
+            ),
+            "proxy"
+        )
+        val rule = route.getJSONArray("rules").getJSONObject(0)
+        assertEquals("icmp", rule.getJSONArray("network").getString(0))
+        assertEquals("direct", rule.getString("outbound"))
+    }
+
+    @Test
     fun remoteRuleSetsAreDeclaredAndMappedToTheirSelectedOutbound() {
         val settings = AppSettings(
             bypassLan = false,
@@ -162,6 +180,7 @@ class RoutingPolicyCompilerTest {
         assertEquals("block-list", declared.getString("tag"))
         assertEquals("binary", declared.getString("format"))
         assertEquals("https://rules.example/block.srs", declared.getString("url"))
+        assertEquals("proxy", declared.getJSONObject("http_client").getString("detour"))
         val rule = route.getJSONArray("rules").getJSONObject(0)
         assertEquals("block-list", rule.getJSONArray("rule_set").getString(0))
         assertEquals("reject", rule.getString("action"))

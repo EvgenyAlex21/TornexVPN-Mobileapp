@@ -34,21 +34,14 @@ object SingBoxConfigBuilder {
         val outbound = buildOutbound(profile)
         applyAdvancedOutboundOptions(outbound, settings)
         val inbounds = JSONArray().put(buildTunInbound(settings))
+        addLocalProxyInbounds(inbounds, settings)
         val outbounds = JSONArray()
             .put(outbound)
             .put(JSONObject().put("type", "direct").put("tag", "direct"))
             .put(JSONObject().put("type", "block").put("tag", "block"))
             .put(VpnLatencyConfig.outbound(PROXY_TAG, settings.latencyTestUrl))
 
-        val dns = JSONObject()
-            .put(
-                "servers",
-                JSONArray()
-                    .put(bootstrapDnsServer(settings.dnsMode))
-                    .put(remoteDnsServer(PROXY_TAG, settings.dnsMode))
-            )
-            .put("final", DNS_TAG)
-            .put("strategy", settings.dnsStrategy)
+        val dns = buildDnsConfig(settings, VpnLatencyConfig.GROUP_TAG)
 
         val route = RoutingPolicyCompiler.buildRoute(settings, VpnLatencyConfig.GROUP_TAG)
             .put("default_domain_resolver", "bootstrap-dns")
@@ -60,6 +53,7 @@ object SingBoxConfigBuilder {
             .put("inbounds", inbounds)
             .put("outbounds", outbounds)
             .put("route", route)
+            .apply { applyCacheFileSettings(this, settings) }
             .toString(2)
     }
 
@@ -89,30 +83,21 @@ object SingBoxConfigBuilder {
             .put("private_key", config.privateKey)
             .put("peers", peers)
         val endpoints = JSONArray().put(endpoint)
-        val dnsServers = JSONArray().put(bootstrapDnsServer(settings.dnsMode))
-        if (config.dnsServers.isEmpty()) {
-            dnsServers.put(remoteDnsServer(endpointTag, settings.dnsMode))
-        } else {
-            config.dnsServers.forEachIndexed { index, server ->
-                dnsServers.put(
-                    JSONObject()
-                        .put("type", "udp")
-                        .put("tag", "wg-dns-$index")
-                        .put("server", server)
-                        .put("server_port", 53)
-                        .put("detour", endpointTag)
-                )
-            }
+        val wireGuardResolvers = config.dnsServers.mapIndexed { index, server ->
+            JSONObject()
+                .put("type", "udp")
+                .put("tag", "wg-dns-$index")
+                .put("server", server)
+                .put("server_port", 53)
+                .put("detour", endpointTag)
         }
-        val dns = JSONObject()
-            .put("servers", dnsServers)
-            .put("final", if (config.dnsServers.isEmpty()) DNS_TAG else "wg-dns-0")
-            .put("strategy", settings.dnsStrategy)
+        val dns = buildDnsConfig(settings, endpointTag, wireGuardResolvers)
         val inbounds = JSONArray().put(buildTunInbound(settings))
+        addLocalProxyInbounds(inbounds, settings)
         val outbounds = JSONArray()
             .put(JSONObject().put("type", "direct").put("tag", "direct"))
             .put(JSONObject().put("type", "block").put("tag", "block"))
-        val route = RoutingPolicyCompiler.buildRoute(settings, endpointTag)
+        val route = RoutingPolicyCompiler.buildRoute(settings, endpointTag, ruleSetDownloadDetour = "direct")
             .put("default_domain_resolver", "bootstrap-dns")
             .put("auto_detect_interface", true)
         return JSONObject()
@@ -122,7 +107,26 @@ object SingBoxConfigBuilder {
             .put("endpoints", endpoints)
             .put("outbounds", outbounds)
             .put("route", route)
+            .apply { applyCacheFileSettings(this, settings) }
             .toString(2)
+    }
+
+    /** Enable persistent cache for remote SRS and FakeIP mappings on Android. */
+    private fun applyCacheFileSettings(config: JSONObject, settings: AppSettings, forceEnabled: Boolean = false) {
+        val hasRemoteSets = settings.remoteRuleSets.any { it.enabled }
+        if (!forceEnabled && !hasRemoteSets && !settings.fakeDnsEnabled) return
+        val configuredExperimental = config.opt("experimental")
+        require(configuredExperimental == null || configuredExperimental is JSONObject) {
+            "В custom JSON параметр experimental должен быть JSON-объектом"
+        }
+        val experimental = config.optJSONObject("experimental") ?: JSONObject().also { config.put("experimental", it) }
+        val configuredCache = experimental.opt("cache_file")
+        require(configuredCache == null || configuredCache is JSONObject) {
+            "В custom JSON параметр experimental.cache_file должен быть JSON-объектом"
+        }
+        val cache = experimental.optJSONObject("cache_file") ?: JSONObject().also { experimental.put("cache_file", it) }
+        cache.put("enabled", true)
+        if (settings.fakeDnsEnabled) cache.put("store_fakeip", true)
     }
 
     private fun buildTunInbound(settings: AppSettings): JSONObject {
@@ -134,10 +138,12 @@ object SingBoxConfigBuilder {
             }
         }
 
+        validateTunCidr(settings.tunIpv4Cidr, 4)
+        validateTunCidr(settings.tunIpv6Cidr, 16)
         return JSONObject()
             .put("type", "tun")
             .put("tag", "tun-in")
-            .put("address", JSONArray().put("172.19.0.1/30").put("fdfe:dcba:9876::1/126"))
+            .put("address", JSONArray().put(settings.tunIpv4Cidr).put(settings.tunIpv6Cidr))
             .put("mtu", settings.mtu)
             .put("auto_route", true)
             .put("dns_mode", "hijack")
@@ -182,6 +188,10 @@ object SingBoxConfigBuilder {
             // Android needs both address families configured so route capture does not
             // silently leave one family outside the TUN when an imported config is partial.
             ensureDualStackTunAddresses(inbound)
+            // App-level interface settings are authoritative, just like MTU and package routing.
+            validateTunCidr(settings.tunIpv4Cidr, 4)
+            validateTunCidr(settings.tunIpv6Cidr, 16)
+            inbound.put("address", JSONArray().put(settings.tunIpv4Cidr).put(settings.tunIpv6Cidr))
             inbound.put("mtu", settings.mtu)
             // Android package filters are supported on TUN only with auto_route.
             inbound.put("auto_route", true)
@@ -309,12 +319,25 @@ object SingBoxConfigBuilder {
                 "В custom JSON обнаружено правило direct без условий: оно отправляло бы весь трафик в обход VPN"
             }
         }
-        val generatedRules = RoutingPolicyCompiler.buildRoute(settings, finalTag).getJSONArray("rules")
+        val finalIsEndpointForRuleSets = (0 until endpoints.length()).any { endpoints.optJSONObject(it)?.optString("tag") == finalTag }
+        val ruleSetDownloadDetour = if (finalIsEndpointForRuleSets) "direct" else finalTag
+        val originalRuleSetsForClient = route.optJSONArray("rule_set")
+        if (originalRuleSetsForClient != null && !route.has("default_http_client")) {
+            for (index in 0 until originalRuleSetsForClient.length()) {
+                val item = originalRuleSetsForClient.optJSONObject(index)
+                    ?: throw IllegalArgumentException("route.rule_set[$index] должен быть JSON-объектом")
+                if (item.optString("type") == "remote" && !item.has("http_client")) {
+                    item.put("http_client", JSONObject().put("detour", ruleSetDownloadDetour))
+                }
+            }
+        }
+        val generatedRoute = RoutingPolicyCompiler.buildRoute(settings, finalTag, ruleSetDownloadDetour)
+        val generatedRules = generatedRoute.getJSONArray("rules")
         val mergedRules = JSONArray()
         for (index in 0 until generatedRules.length()) mergedRules.put(generatedRules.getJSONObject(index))
         for (index in 0 until existingRules.length()) mergedRules.put(existingRules.getJSONObject(index))
         route.put("rules", mergedRules)
-        val generatedRuleSets = RoutingPolicyCompiler.buildRoute(settings, finalTag).optJSONArray("rule_set")
+        val generatedRuleSets = generatedRoute.optJSONArray("rule_set")
         if (generatedRuleSets != null && generatedRuleSets.length() > 0) {
             val mergedRuleSets = JSONArray()
             val originalRuleSets = route.optJSONArray("rule_set")
@@ -349,8 +372,10 @@ object SingBoxConfigBuilder {
         // connection. Preserve explicit custom rules, but make the default fail-closed.
         route.put("final", finalTag)
         route.put("auto_detect_interface", true)
-        val bootstrapTag = applyEncryptedDnsToCustomConfig(config, finalTag, settings.dnsMode)
+        addLocalProxyInbounds(inbounds, settings)
+        val bootstrapTag = applyEncryptedDnsToCustomConfig(config, finalTag, settings)
         route.put("default_domain_resolver", bootstrapTag)
+        applyCacheFileSettings(config, settings, forceEnabled = route.optJSONArray("rule_set")?.length()?.let { it > 0 } == true)
         return config
     }
 
@@ -405,7 +430,7 @@ object SingBoxConfigBuilder {
     private fun applyEncryptedDnsToCustomConfig(
         config: JSONObject,
         finalTag: String,
-        provider: String
+        settings: AppSettings
     ): String {
         val configuredDns = config.opt("dns")
         require(configuredDns == null || configuredDns is JSONObject) {
@@ -431,8 +456,8 @@ object SingBoxConfigBuilder {
             val server = servers.optJSONObject(index)
                 ?: throw IllegalArgumentException("dns.servers[$index] должен быть JSON-объектом")
             val type = server.optString("type").trim().lowercase()
-            require(type in setOf("tls", "https", "quic", "h3", "hosts", "fakeip")) {
-                "Небезопасный или неподдерживаемый DNS-тип '$type' в custom JSON. Разрешены DoT/DoH/DoQ/DoH3, hosts и fakeip"
+            require(type in setOf("tls", "https", "quic", "h3", "hosts", "fakeip", "local")) {
+                "Небезопасный или неподдерживаемый DNS-тип '$type' в custom JSON. Разрешены DoT/DoH/DoQ/DoH3, hosts, local и fakeip"
             }
             var tag = server.optString("tag").trim()
             if (tag.isBlank()) {
@@ -466,19 +491,36 @@ object SingBoxConfigBuilder {
         }
 
         val bootstrapTag = uniqueTag("tornex-bootstrap-dot", usedTags)
-        val remoteTag = uniqueTag("tornex-secure-doh", usedTags)
-        servers.put(bootstrapDnsServer(provider, bootstrapTag))
-        servers.put(remoteDnsServer(finalTag, provider, remoteTag))
+        val remoteTag = uniqueTag("tornex-remote-dns", usedTags)
+        servers.put(bootstrapDnsServer(settings, bootstrapTag))
+        servers.put(remoteDnsServer(settings, finalTag, remoteTag))
+        var finalDnsTag = remoteTag
+        if (settings.localDnsEnabled) {
+            val localTag = uniqueTag("tornex-local-dns", usedTags)
+            servers.put(JSONObject().put("type", "local").put("tag", localTag))
+            finalDnsTag = localTag
+        }
+        if (settings.fakeDnsEnabled) {
+            val fakeTag = uniqueTag("tornex-fakeip", usedTags)
+            servers.put(fakeIpDnsServer(fakeTag))
+            val existingRules = dns.optJSONArray("rules") ?: JSONArray()
+            dns.put("rules", prependJson(existingRules, JSONObject()
+                .put("query_type", JSONArray().put("A").put("AAAA"))
+                .put("action", "route")
+                .put("server", fakeTag))).put("reverse_mapping", true)
+            addFakeIpRouteRule(config.optJSONObject("route") ?: JSONObject().also { config.put("route", it) }, finalTag)
+        }
         dns.put("servers", servers)
-            .put("final", remoteTag)
-        dns.put("strategy", settings.dnsStrategy)
+            .put("final", finalDnsTag)
+            .put("strategy", settings.dnsStrategy)
         return bootstrapTag
     }
 
     private fun applyAdvancedOutboundOptions(outbound: JSONObject, settings: AppSettings) {
         // Multiplexing belongs to proxy outbounds only; applying it to direct,
         // block, DNS or selector outbounds creates invalid/meaningless config.
-        if (outbound.optString("type") in setOf("direct", "block", "dns", "selector", "urltest")) return
+        val type = outbound.optString("type")
+        if (type in setOf("direct", "block", "dns", "selector", "urltest")) return
         if (settings.multiplexEnabled) {
             outbound.put(
                 "multiplex",
@@ -491,13 +533,20 @@ object SingBoxConfigBuilder {
         } else {
             outbound.remove("multiplex")
         }
+        if (settings.udpFragmentEnabled) outbound.put("udp_fragment", true)
+        else outbound.remove("udp_fragment")
+        if (type == "vless") {
+            if (settings.vlessPacketEncoding == "disabled") outbound.remove("packet_encoding")
+            else outbound.put("packet_encoding", settings.vlessPacketEncoding)
+        }
         if (settings.tlsRecordFragment) {
             val tls = outbound.optJSONObject("tls")
             if (tls != null && tls.optBoolean("enabled", false)) {
-                tls.put("fragment", true)
-                tls.put("record_fragment", true)
-                // sing-box 1.12+ exposes TLS fragmentation and its fallback delay.
-                tls.put("fragment_fallback_delay", "${settings.tlsFragmentFallbackDelayMillis}ms")
+                // sing-box TLS fragmentation modes are mutually exclusive in Tornex UI:
+                // hello fragments the handshake, record fragments TLS records.
+                tls.put("fragment", settings.tlsFragmentMode == "hello")
+                    .put("record_fragment", settings.tlsFragmentMode == "record")
+                    .put("fragment_fallback_delay", "${settings.tlsFragmentFallbackDelayMillis}ms")
             }
         }
     }
@@ -509,35 +558,149 @@ object SingBoxConfigBuilder {
         return "$base-$suffix"
     }
 
-    private fun bootstrapDnsServer(provider: String, tag: String = "bootstrap-dns"): JSONObject {
-        val (address, tlsName) = dnsProvider(provider)
+    private fun buildDnsConfig(
+        settings: AppSettings,
+        detourTag: String,
+        overrideResolvers: List<JSONObject> = emptyList()
+    ): JSONObject {
+        val servers = JSONArray()
+            .put(bootstrapDnsServer(settings))
+        val remoteTag = if (overrideResolvers.isNotEmpty()) {
+            overrideResolvers.forEach(servers::put)
+            overrideResolvers.first().optString("tag")
+        } else {
+            servers.put(remoteDnsServer(settings, detourTag))
+            DNS_TAG
+        }
+        var finalTag = remoteTag
+        if (settings.localDnsEnabled) {
+            servers.put(JSONObject().put("type", "local").put("tag", "local-dns"))
+            finalTag = "local-dns"
+        }
+        val dns = JSONObject()
+            .put("servers", servers)
+            .put("final", finalTag)
+            .put("strategy", settings.dnsStrategy)
+        if (settings.fakeDnsEnabled) {
+            servers.put(fakeIpDnsServer("fakeip"))
+            dns.put("rules", JSONArray().put(
+                JSONObject()
+                    .put("query_type", JSONArray().put("A").put("AAAA"))
+                    .put("action", "route")
+                    .put("server", "fakeip")
+            )).put("reverse_mapping", true)
+        }
+        return dns
+    }
+
+    private fun bootstrapDnsServer(settings: AppSettings, tag: String = "bootstrap-dns"): JSONObject {
+        val address = settings.bootstrapDnsAddress.trim()
+        IpLiteralParser.parse(address)
+        require(settings.bootstrapDnsServerName.matches(Regex("[A-Za-z0-9.-]{1,253}"))) {
+            "Некорректное TLS-имя bootstrap DNS"
+        }
         return JSONObject()
             .put("type", "tls")
             .put("tag", tag)
             .put("server", address)
             .put("server_port", 853)
-            .put("tls", JSONObject().put("enabled", true).put("server_name", tlsName))
-            // Do not set detour="direct": the built-in direct outbound is empty and
-            // sing-box 1.14+ rejects DNS transports detouring through it. The resolver
-            // address is a literal IP, so bootstrap lookup does not need another DNS query.
+            .put("tls", JSONObject().put("enabled", true).put("server_name", settings.bootstrapDnsServerName))
+        // Deliberately omit a detour to built-in direct: this resolver uses a numeric IP.
     }
 
-    private fun remoteDnsServer(detourTag: String, provider: String, tag: String = DNS_TAG): JSONObject {
-        val (address, tlsName) = dnsProvider(provider)
-        return JSONObject()
-            .put("type", "https")
+    private fun remoteDnsServer(settings: AppSettings, detourTag: String, tag: String = DNS_TAG): JSONObject {
+        val (providerAddress, providerName) = when (settings.dnsMode.trim().lowercase()) {
+            "google" -> "8.8.8.8" to "dns.google"
+            "quad9" -> "9.9.9.9" to "dns.quad9.net"
+            else -> "1.1.1.1" to "cloudflare-dns.com"
+        }
+        val useLegacyProvider = settings.remoteDnsAddress == "1.1.1.1" && settings.remoteDnsServerName == "cloudflare-dns.com" && settings.dnsMode != "cloudflare"
+        val address = (if (useLegacyProvider) providerAddress else settings.remoteDnsAddress).trim()
+        IpLiteralParser.parse(address)
+        val name = (if (useLegacyProvider) providerName else settings.remoteDnsServerName).trim()
+        require(name.matches(Regex("[A-Za-z0-9.-]{1,253}"))) { "Некорректное TLS-имя удалённого DNS" }
+        val protocol = settings.remoteDnsProtocol
+        require(protocol in setOf("https", "tls", "quic", "h3", "udp")) { "Неподдерживаемый транспорт DNS" }
+        val tlsTransport = protocol in setOf("https", "tls", "quic", "h3")
+        val server = JSONObject()
+            .put("type", protocol)
             .put("tag", tag)
             .put("server", address)
-            .put("server_port", 443)
-            .put("path", "/dns-query")
-            .put("tls", JSONObject().put("enabled", true).put("server_name", tlsName))
+            .put("server_port", when (protocol) {
+                "https", "h3" -> 443
+                "tls", "quic" -> 853
+                else -> 53
+            })
             .put("detour", detourTag)
+        if (tlsTransport) {
+            server.put("tls", JSONObject().put("enabled", true).put("server_name", name))
+        }
+        if (protocol == "https" || protocol == "h3") server.put("path", "/dns-query")
+        return server
     }
 
-    private fun dnsProvider(provider: String): Pair<String, String> = when (provider.trim().lowercase()) {
-        "google" -> "8.8.8.8" to "dns.google"
-        "quad9" -> "9.9.9.9" to "dns.quad9.net"
-        else -> "1.1.1.1" to "cloudflare-dns.com"
+    private fun fakeIpDnsServer(tag: String): JSONObject = JSONObject()
+        .put("type", "fakeip")
+        .put("tag", tag)
+        .put("inet4_range", "198.18.0.0/15")
+        .put("inet6_range", "2001:2::/48")
+
+    private fun addFakeIpRouteRule(route: JSONObject, finalOutbound: String) {
+        val rules = route.optJSONArray("rules") ?: JSONArray()
+        route.put("rules", prependJson(rules, JSONObject()
+            .put("ip_cidr", JSONArray().put("198.18.0.0/15").put("2001:2::/48"))
+            .put("action", "route")
+            .put("outbound", finalOutbound)))
+    }
+
+    private fun prependJson(existing: JSONArray, first: JSONObject): JSONArray = JSONArray().apply {
+        put(first)
+        for (index in 0 until existing.length()) put(existing.get(index))
+    }
+
+    private fun validateTunCidr(value: String, expectedBytes: Int) {
+        require(value.length in 3..64 && value.count { it == '/' } == 1) { "Некорректный CIDR TUN" }
+        val address = IpLiteralParser.parse(value.substringBefore('/'))
+        val prefix = value.substringAfter('/').toIntOrNull()
+            ?: throw IllegalArgumentException("Некорректная маска CIDR TUN")
+        require(address.address.size == expectedBytes && prefix in 0..(expectedBytes * 8)) {
+            if (expectedBytes == 4) "Некорректный IPv4 CIDR TUN" else "Некорректный IPv6 CIDR TUN"
+        }
+    }
+
+    private fun addLocalProxyInbounds(inbounds: JSONArray, settings: AppSettings) {
+        if (!settings.localProxyEnabled) return
+        require(settings.localSocksPort in 1024..65535 && settings.localHttpPort in 1024..65535 && settings.localSocksPort != settings.localHttpPort) {
+            "Порты SOCKS5 и HTTP должны быть разными и находиться в диапазоне 1024–65535"
+        }
+        require(!settings.localProxyAllowLan || settings.localProxyAuthEnabled) {
+            "Доступ к прокси из локальной сети требует авторизации"
+        }
+        val usedPorts = (0 until inbounds.length()).mapNotNull { inbounds.optJSONObject(it)?.optInt("listen_port")?.takeIf { port -> port in 1..65535 } }.toSet()
+        require(settings.localSocksPort !in usedPorts && settings.localHttpPort !in usedPorts) {
+            "Порт локального прокси уже занят другим inbound"
+        }
+        val usedTags = (0 until inbounds.length()).mapNotNull { inbounds.optJSONObject(it)?.optString("tag")?.takeIf(String::isNotBlank) }.toSet()
+        require("tornex-socks-in" !in usedTags && "tornex-http-in" !in usedTags) {
+            "В custom JSON уже заняты служебные tags локальных прокси Tornex"
+        }
+        val listen = if (settings.localProxyAllowLan) "0.0.0.0" else "127.0.0.1"
+        fun add(tag: String, type: String, port: Int) {
+            val inbound = JSONObject()
+                .put("type", type)
+                .put("tag", tag)
+                .put("listen", listen)
+                .put("listen_port", port)
+                .put("reuse_addr", true)
+            if (settings.localProxyAuthEnabled) {
+                inbound.put("users", JSONArray().put(JSONObject()
+                    .put("username", settings.localProxyUsername)
+                    .put("password", settings.localProxyPassword)))
+            }
+            inbounds.put(inbound)
+        }
+        add("tornex-socks-in", "socks", settings.localSocksPort)
+        add("tornex-http-in", "http", settings.localHttpPort)
     }
 
     private fun buildOutbound(profile: NodeProfile): JSONObject {

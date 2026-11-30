@@ -144,4 +144,22 @@ class SnapshotDeltaTest {
         assertTrue(vpnRuntimeConfigChanged(base, base.copy(latencyTestUrl = "https://example.org/ping")))
         assertTrue(vpnRuntimeConfigChanged(base, base.copy(routeRules = listOf(TrafficRouteRule(name = "route", domains = listOf("example.org"))))))
     }
+    @Test
+    fun interfaceAndUdpSettingsSurviveConcurrentSubscriptionRefresh() {
+        val base = AppSnapshot(settings = AppSettings())
+        val edited = base.copy(settings = base.settings.copy(
+            tunIpv4Cidr = "10.10.10.1/30",
+            tunIpv6Cidr = "fd00::1/126",
+            udpFragmentEnabled = true,
+            vlessPacketEncoding = "packetaddr"
+        ))
+        val latest = base.copy(settings = base.settings.copy(autoPingServers = true))
+        val result = SnapshotDelta.rebase(base, edited, latest)
+        assertEquals("10.10.10.1/30", result.settings.tunIpv4Cidr)
+        assertEquals("fd00::1/126", result.settings.tunIpv6Cidr)
+        assertTrue(result.settings.udpFragmentEnabled)
+        assertEquals("packetaddr", result.settings.vlessPacketEncoding)
+        assertTrue(result.settings.autoPingServers)
+    }
+
 }

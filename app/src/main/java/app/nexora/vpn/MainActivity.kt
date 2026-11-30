@@ -14,6 +14,7 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.PowerManager
 import android.os.Bundle
 import android.provider.Settings
 import android.widget.Toast
@@ -211,7 +212,7 @@ class MainActivity : ComponentActivity() {
     private fun extractControlAction(source: Intent?): String? {
         val uri = source?.data ?: return null
         if (uri.scheme !in setOf("v2raytun", "tornex") || uri.host != "control") return null
-        return uri.pathSegments.firstOrNull()?.lowercase()?.takeIf { it in setOf("start", "stop", "restart", "update") }
+        return uri.pathSegments.firstOrNull()?.lowercase()?.takeIf { it in setOf("start", "stop", "restart", "update", "toggle") }
     }
 }
 
@@ -266,11 +267,22 @@ private enum class Tab(val title: String) {
 
 @Composable
 private fun TornexApp(store: EncryptedProfileStore, initialImportText: String?, initialControlAction: String?, onImportIntentConsumed: () -> Unit) {
-    TornexTheme { TornexAppContent(store, initialImportText, initialControlAction, onImportIntentConsumed) }
+    val context = LocalContext.current
+    val uiPreferences = remember(context) { context.getSharedPreferences("Tornex_ui_preferences", Context.MODE_PRIVATE) }
+    var themeMode by remember { mutableStateOf(uiPreferences.getString("theme_mode", "dark") ?: "dark") }
+    TornexTheme(themeMode) {
+        TornexAppContent(
+            store, initialImportText, initialControlAction, onImportIntentConsumed,
+            onThemeModeChanged = { mode ->
+                themeMode = mode
+                uiPreferences.edit().putString("theme_mode", mode).apply()
+            }
+        )
+    }
 }
 
 @Composable
-private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: String?, initialControlAction: String?, onImportIntentConsumed: () -> Unit) {
+private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: String?, initialControlAction: String?, onImportIntentConsumed: () -> Unit, onThemeModeChanged: (String) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snapshotWriteMutex = remember { VaultProcessLock.mutex }
@@ -575,6 +587,7 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
     }
 
     fun saveSnapshot(next: AppSnapshot) {
+        if (next.settings.themeMode != snapshot.settings.themeMode) onThemeModeChanged(next.settings.themeMode)
         if (!vaultAvailable) {
             notifyUser("Хранилище не открыто. Запись отключена, чтобы не перезаписать недоступные данные.")
             return
@@ -660,7 +673,7 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
         val isSubscription = trimmed.startsWith("https://", ignoreCase = true)
         val subscriptionId = if (isSubscription) UUID.randomUUID().toString() else null
         val fetched = if (isSubscription) {
-            withContext(Dispatchers.IO) { SubscriptionFetcher.fetchWithMetadata(trimmed) }
+            withContext(Dispatchers.IO) { SubscriptionFetcher.fetchWithMetadata(trimmed, snapshot.settings.allowInsecureSubscriptionCertificates) }
         } else null
         val body = fetched?.body ?: trimmed
         val parsed = withContext(Dispatchers.Default) { ProfileParser.parseText(body) }
@@ -796,7 +809,7 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
         require(vaultAvailable) { "Хранилище не открыто; обновление заблокировано" }
         val currentSubscription = snapshot.subscriptions.firstOrNull { it.id == subscription.id }
             ?: throw IllegalArgumentException("Подписка больше не существует")
-        val fetched = withContext(Dispatchers.IO) { SubscriptionFetcher.fetchWithMetadata(currentSubscription.url) }
+        val fetched = withContext(Dispatchers.IO) { SubscriptionFetcher.fetchWithMetadata(currentSubscription.url, snapshot.settings.allowInsecureSubscriptionCertificates) }
         val parsed = withContext(Dispatchers.Default) { ProfileParser.parseText(fetched.body).distinctBy { it.rawConfig } }
         val next = SubscriptionManager.mergeRefresh(
             snapshot,
@@ -844,6 +857,7 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
             }
             .onFailure { notifyUser("Хранилище не удалось открыть. Запись заблокирована, данные не сброшены: ${it.message}") }
         isLoaded = true
+        onThemeModeChanged(snapshot.settings.themeMode)
     }
 
     LaunchedEffect(isLoaded, snapshot.settings.showSpeedInNotification) {
@@ -962,6 +976,7 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
             "stop" -> disconnectVpn()
             "restart" -> restartVpnService()
             "update" -> refreshAllSubscriptions()
+            "toggle" -> if (vpnStatus == TornexVpnService.STATE_TUN_READY || vpnStatus == TornexVpnService.STATE_STARTING) disconnectVpn() else connectVpn()
         }
         onImportIntentConsumed()
     }
@@ -1119,7 +1134,10 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                             onFavorite = { node ->
                                 saveSnapshot(snapshot.copy(nodes = snapshot.nodes.map { if (it.id == node.id) it.copy(favorite = !it.favorite) else it }))
                             },
-                            onDelete = { nodePendingDelete = it },
+                            onDelete = { node ->
+                                if (snapshot.settings.confirmDelete) nodePendingDelete = node
+                                else scope.launch { runCatching { deleteNodeNow(node) }.onSuccess { notifyUser("Сервер удалён") }.onFailure { notifyUser("Не удалось удалить сервер: ${it.message}") } }
+                            },
                             probingNodeIds = probingNodeIds,
                             isProbingAll = isProbingAll,
                             probeAllProgress = probeAllProgress,
@@ -1200,7 +1218,10 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                                     if (!vaultAvailable) notifyUser("Защищённое хранилище недоступно; восстановление заблокировано")
                                     else backupImporter.launch(arrayOf("application/vnd.tornex.backup", "application/octet-stream", "application/*"))
                                 },
-                                onDeleteSubscription = { subscriptionPendingDelete = it },
+                                onDeleteSubscription = { subscription ->
+                                    if (snapshot.settings.confirmDelete) subscriptionPendingDelete = subscription
+                                    else scope.launch { runCatching { deleteSubscriptionNow(subscription) }.onSuccess { notifyUser("Подписка и её серверы удалены") }.onFailure { notifyUser("Не удалось удалить подписку: ${it.message}") } }
+                                },
                                 onRefreshSubscription = { subscription ->
                                     if (refreshingSubscriptionId == null) {
                                         refreshingSubscriptionId = subscription.id
@@ -1215,7 +1236,7 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                                 onOpenPage = { settingsPage = it }
                             )
                             SettingsPage.SUBSCRIPTIONS -> SubscriptionSettingsPage(snapshot.settings, { saveSnapshot(snapshot.copy(settings = it)) }) { settingsPage = SettingsPage.OVERVIEW }
-                            SettingsPage.TRAFFIC -> TrafficSettingsPage(snapshot.settings, { saveSnapshot(snapshot.copy(settings = it)) }) { settingsPage = SettingsPage.OVERVIEW }
+                            SettingsPage.TRAFFIC -> TrafficSettingsPage(snapshot.settings, { saveSnapshot(snapshot.copy(settings = it)) }, { settingsPage = SettingsPage.OVERVIEW }, ::copyToClipboard)
                             SettingsPage.APP -> AppPreferencesPage(
                                 snapshot.settings,
                                 { saveSnapshot(snapshot.copy(settings = it)) },
@@ -1223,7 +1244,20 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                                     runCatching {
                                         context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:${context.packageName}")))
                                     }.onFailure { notifyUser("Не удалось открыть сведения о приложении") }
-                                }
+                                },
+                                onOpenVpnSettings = {
+                                    runCatching { context.startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) }
+                                        .onFailure { notifyUser("Настройки VPN недоступны на этом устройстве") }
+                                },
+                                onRequestBatteryExemption = {
+                                    runCatching {
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                            context.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, android.net.Uri.parse("package:${context.packageName}")))
+                                        } else context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:${context.packageName}")))
+                                    }.onFailure { notifyUser("Android не разрешил открыть настройки исключения батареи") }
+                                },
+                                batteryOptimizationIgnored = Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
+                                    (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isIgnoringBatteryOptimizations(context.packageName) == true
                             ) { settingsPage = SettingsPage.OVERVIEW }
                             SettingsPage.URL_SCHEMES -> UrlSchemesPage({ settingsPage = SettingsPage.OVERVIEW }, ::copyToClipboard)
                             SettingsPage.TRAFFIC_RULES -> TrafficPresetsPage(snapshot.settings, { saveSnapshot(snapshot.copy(settings = it)) }) { settingsPage = SettingsPage.OVERVIEW }

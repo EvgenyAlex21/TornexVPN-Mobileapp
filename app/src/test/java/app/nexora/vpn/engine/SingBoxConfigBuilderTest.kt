@@ -40,13 +40,35 @@ class SingBoxConfigBuilderTest {
         val bootstrap = servers.getJSONObject(0)
         val remote = servers.getJSONObject(1)
         assertEquals("tls", bootstrap.getString("type"))
-        assertEquals("9.9.9.9", bootstrap.getString("server"))
+        assertEquals("223.5.5.5", bootstrap.getString("server"))
         assertEquals(853, bootstrap.getInt("server_port"))
-        assertEquals("dns.quad9.net", bootstrap.getJSONObject("tls").getString("server_name"))
+        assertEquals("dns.alidns.com", bootstrap.getJSONObject("tls").getString("server_name"))
         assertFalse(bootstrap.has("detour"))
         assertEquals("https", remote.getString("type"))
         assertEquals("proxy", remote.getString("detour"))
+        assertEquals("9.9.9.9", remote.getString("server"))
+        assertEquals("dns.quad9.net", remote.getJSONObject("tls").getString("server_name"))
         assertEquals("remote-dns", config.getJSONObject("dns").getString("final"))
+    }
+
+    @Test
+    fun supportsDnsOverQuicAndHttp3WithTlsIdentity() {
+        val profile = ProfileParser.parseLink(
+            "vless://11111111-1111-1111-1111-111111111111@edge.example:443?security=tls&sni=edge.example#Test"
+        )
+        val doq = JSONObject(SingBoxConfigBuilder.build(profile, AppSettings(remoteDnsProtocol = "quic")))
+            .getJSONObject("dns").getJSONArray("servers").getJSONObject(1)
+        assertEquals("quic", doq.getString("type"))
+        assertEquals(853, doq.getInt("server_port"))
+        assertEquals("cloudflare-dns.com", doq.getJSONObject("tls").getString("server_name"))
+        assertEquals("proxy", doq.getString("detour"))
+
+        val doh3 = JSONObject(SingBoxConfigBuilder.build(profile, AppSettings(remoteDnsProtocol = "h3")))
+            .getJSONObject("dns").getJSONArray("servers").getJSONObject(1)
+        assertEquals("h3", doh3.getString("type"))
+        assertEquals(443, doh3.getInt("server_port"))
+        assertEquals("/dns-query", doh3.getString("path"))
+        assertEquals("cloudflare-dns.com", doh3.getJSONObject("tls").getString("server_name"))
     }
 
     @Test
@@ -451,9 +473,85 @@ PersistentKeepalive = 25
         assertEquals("smux", mux.getString("protocol"))
         assertEquals(6, mux.getInt("max_connections"))
         val tls = outbound.getJSONObject("tls")
-        assertTrue(tls.getBoolean("fragment"))
+        assertFalse(tls.getBoolean("fragment"))
         assertTrue(tls.getBoolean("record_fragment"))
         assertEquals("750ms", tls.getString("fragment_fallback_delay"))
+    }
+
+    @Test
+    fun buildsFakeDnsAndAuthenticatedSeparateLocalProxyInbounds() {
+        val profile = ProfileParser.parseLink("vless://11111111-1111-1111-1111-111111111111@edge.example:443?security=tls&sni=edge.example#Test")
+        val settings = AppSettings(
+            fakeDnsEnabled = true,
+            localProxyEnabled = true,
+            localProxyAllowLan = true,
+            localProxyAuthEnabled = true,
+            localProxyUsername = "tornex-test",
+            localProxyPassword = "0123456789abcdef0123456789abcdef"
+        )
+        val config = JSONObject(SingBoxConfigBuilder.build(profile, settings))
+        val dns = config.getJSONObject("dns")
+        assertTrue(dns.getBoolean("reverse_mapping"))
+        assertTrue(config.getJSONObject("experimental").getJSONObject("cache_file").getBoolean("enabled"))
+        assertTrue(config.getJSONObject("experimental").getJSONObject("cache_file").getBoolean("store_fakeip"))
+        assertEquals("fakeip", dns.getJSONArray("servers").getJSONObject(2).getString("type"))
+        val inbounds = config.getJSONArray("inbounds")
+        assertEquals("0.0.0.0", inbounds.getJSONObject(1).getString("listen"))
+        assertEquals("socks", inbounds.getJSONObject(1).getString("type"))
+        assertEquals("tornex-test", inbounds.getJSONObject(1).getJSONArray("users").getJSONObject(0).getString("username"))
+        assertEquals("http", inbounds.getJSONObject(2).getString("type"))
+        assertEquals(10809, inbounds.getJSONObject(2).getInt("listen_port"))
+    }
+
+    @Test
+    fun rejectsLanProxyWithoutAuthentication() {
+        val profile = ProfileParser.parseLink("vless://11111111-1111-1111-1111-111111111111@edge.example:443?security=tls&sni=edge.example#Test")
+        val error = org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            SingBoxConfigBuilder.build(profile, AppSettings(localProxyEnabled = true, localProxyAllowLan = true, localProxyAuthEnabled = false))
+        }
+        assertTrue(error.message.orEmpty().contains("авторизации"))
+    }
+
+    @Test
+    fun tunAddressUdpFragmentAndVlessPacketEncodingAreApplied() {
+        val profile = ProfileParser.parseLink(
+            "vless://11111111-1111-1111-1111-111111111111@edge.example:443?security=tls&sni=edge.example#Advanced"
+        )
+        val settings = AppSettings(
+            tunIpv4Cidr = "10.10.10.1/30",
+            tunIpv6Cidr = "fd00::1/126",
+            udpFragmentEnabled = true,
+            vlessPacketEncoding = "packetaddr"
+        )
+        val config = JSONObject(SingBoxConfigBuilder.build(profile, settings))
+        val tun = config.getJSONArray("inbounds").getJSONObject(0)
+        assertEquals("10.10.10.1/30", tun.getJSONArray("address").getString(0))
+        assertEquals("fd00::1/126", tun.getJSONArray("address").getString(1))
+        val outbound = config.getJSONArray("outbounds").getJSONObject(0)
+        assertEquals("packetaddr", outbound.getString("packet_encoding"))
+        assertTrue(outbound.getBoolean("udp_fragment"))
+    }
+
+    @Test
+    fun fakeDnsRulesArePrependedWithoutOverwritingExistingCustomRules() {
+        val profile = NodeProfile(
+            name = "Custom DNS", protocol = "JSON", host = "edge.example", port = 443,
+            rawConfig = """{
+                "inbounds":[{"type":"tun","tag":"tun-in","address":["172.19.0.1/30"]}],
+                "outbounds":[{"type":"vless","tag":"proxy","server":"edge.example","server_port":443,"uuid":"11111111-1111-1111-1111-111111111111"},{"type":"direct","tag":"direct"}],
+                "dns":{"servers":[{"type":"local","tag":"existing-local"}],"rules":[{"domain_suffix":["internal.example"],"action":"route","server":"existing-local"}]},
+                "route":{"rules":[{"domain_suffix":["internal.example"],"outbound":"direct"}]}
+            }"""
+        )
+        val config = JSONObject(SingBoxConfigBuilder.build(profile, AppSettings(fakeDnsEnabled = true)))
+        val dnsRules = config.getJSONObject("dns").getJSONArray("rules")
+        assertEquals("fakeip", dnsRules.getJSONObject(0).getString("server"))
+        assertEquals("existing-local", dnsRules.getJSONObject(1).getString("server"))
+        val routeRules = config.getJSONObject("route").getJSONArray("rules")
+        assertEquals("198.18.0.0/15", routeRules.getJSONObject(0).getJSONArray("ip_cidr").getString(0))
+        assertTrue((0 until routeRules.length()).any { index ->
+            routeRules.getJSONObject(index).optJSONArray("domain_suffix")?.optString(0) == "internal.example"
+        })
     }
 
 }

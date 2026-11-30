@@ -27,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -35,6 +36,7 @@ import app.tornex.vpn.data.AppSettings
 import app.tornex.vpn.data.RemoteRuleSet
 import app.tornex.vpn.data.TrafficRouteRule
 import app.tornex.vpn.engine.config.RoutingPolicyCompiler
+import app.tornex.vpn.engine.IpLiteralParser
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -128,21 +130,35 @@ internal fun SubscriptionSettingsPage(settings: AppSettings, onSettingsChange: (
         }
         NxCard(borderColor = Nx.Amber.copy(alpha = 0.4f)) {
             Text("Безопасность HTTPS", color = Nx.Text, fontWeight = FontWeight.SemiBold)
-            Text("Проверка TLS-сертификатов обязательна. Опцию отключения проверки сертификата из некоторых клиентов мы не добавляем: она позволяет подменить сервер подписки и перехватить конфигурации.", color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+            NxSwitchRow("Разрешить небезопасные сертификаты", "Отключает проверку цепочки сертификата и имени только для загрузки подписок. Это повышает риск подмены ссылок, логинов и конфигураций; используйте лишь при доверии к сети и серверу.", settings.allowInsecureSubscriptionCertificates, { onSettingsChange(settings.copy(allowInsecureSubscriptionCertificates = it)) })
+            Text("По умолчанию выключено. Для VPN outbound и DNS TLS проверка сертификатов остаётся обязательной.", color = Nx.Amber, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
         }
     }
 }
 
 @Composable
-internal fun TrafficSettingsPage(settings: AppSettings, onSettingsChange: (AppSettings) -> Unit, onBack: () -> Unit) {
+internal fun TrafficSettingsPage(settings: AppSettings, onSettingsChange: (AppSettings) -> Unit, onBack: () -> Unit, onCopy: (String, String) -> Unit = { _, _ -> }) {
     var mtuText by remember(settings.mtu) { mutableStateOf(settings.mtu.toString()) }
     var mtuError by remember { mutableStateOf<String?>(null) }
+    var tunIpv4Text by remember(settings.tunIpv4Cidr) { mutableStateOf(settings.tunIpv4Cidr) }
+    var tunIpv6Text by remember(settings.tunIpv6Cidr) { mutableStateOf(settings.tunIpv6Cidr) }
+    var tunAddressError by remember { mutableStateOf<String?>(null) }
     var muxCountText by remember(settings.multiplexMaxConnections) { mutableStateOf(settings.multiplexMaxConnections.toString()) }
     var muxError by remember { mutableStateOf<String?>(null) }
     var delayText by remember(settings.tlsFragmentFallbackDelayMillis) { mutableStateOf(settings.tlsFragmentFallbackDelayMillis.toString()) }
     var delayError by remember { mutableStateOf<String?>(null) }
     var latencyUrlText by remember(settings.latencyTestUrl) { mutableStateOf(settings.latencyTestUrl) }
     var latencyUrlError by remember { mutableStateOf<String?>(null) }
+    var remoteDnsAddressText by remember(settings.remoteDnsAddress) { mutableStateOf(settings.remoteDnsAddress) }
+    var remoteDnsNameText by remember(settings.remoteDnsServerName) { mutableStateOf(settings.remoteDnsServerName) }
+    var bootstrapDnsText by remember(settings.bootstrapDnsAddress) { mutableStateOf(settings.bootstrapDnsAddress) }
+    var bootstrapDnsNameText by remember(settings.bootstrapDnsServerName) { mutableStateOf(settings.bootstrapDnsServerName) }
+    var socksPortText by remember(settings.localSocksPort) { mutableStateOf(settings.localSocksPort.toString()) }
+    var httpPortText by remember(settings.localHttpPort) { mutableStateOf(settings.localHttpPort.toString()) }
+    var proxyUserText by remember(settings.localProxyUsername) { mutableStateOf(settings.localProxyUsername) }
+    var proxyPasswordText by remember(settings.localProxyPassword) { mutableStateOf(settings.localProxyPassword) }
+    var dnsError by remember { mutableStateOf<String?>(null) }
+    var proxyError by remember { mutableStateOf<String?>(null) }
     val dnsValues = listOf("prefer_ipv4", "prefer_ipv6", "ipv4_only", "ipv6_only")
     val dnsLabels = listOf("IPv4 приоритет", "IPv6 приоритет", "Только IPv4", "Только IPv6")
     val domainValues = listOf("as_is", "ip_if_non_match", "ip_on_demand")
@@ -177,6 +193,27 @@ internal fun TrafficSettingsPage(settings: AppSettings, onSettingsChange: (AppSe
                 val value = mtuText.toIntOrNull()
                 if (value == null || value !in 1280..9000) mtuError = "Введите значение от 1280 до 9000"
                 else onSettingsChange(settings.copy(mtu = value))
+            }, Modifier.fillMaxWidth())
+        }
+        NxCard {
+            Text("Адрес VPN-интерфейса", color = Nx.Text, fontWeight = FontWeight.SemiBold)
+            Text("Адреса TUN в формате CIDR. Указываются отдельно для IPv4 и IPv6 и применяются ко всем профилям Tornex.", color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 3.dp, bottom = 8.dp))
+            OutlinedTextField(tunIpv4Text, { tunIpv4Text = it.take(64); tunAddressError = null }, Modifier.fillMaxWidth(), label = { Text("IPv4 CIDR") }, singleLine = true, colors = nxFieldColors())
+            OutlinedTextField(tunIpv6Text, { tunIpv6Text = it.take(64); tunAddressError = null }, Modifier.fillMaxWidth(), label = { Text("IPv6 CIDR") }, singleLine = true, colors = nxFieldColors())
+            tunAddressError?.let { Text(it, color = Nx.Red, fontSize = 12.sp) }
+            NxPrimaryButton("Сохранить адреса интерфейса", {
+                runCatching {
+                    fun validateCidr(value: String, bytes: Int) {
+                        require(value.count { it == '/' } == 1) { "Введите CIDR с одной маской, например 172.19.0.1/30" }
+                        val address = IpLiteralParser.parse(value.substringBefore('/'))
+                        val prefix = value.substringAfter('/').toIntOrNull() ?: error("Некорректная маска CIDR")
+                        require(address.address.size == bytes && prefix in 0..(bytes * 8)) { if (bytes == 4) "Некорректный IPv4 CIDR" else "Некорректный IPv6 CIDR" }
+                    }
+                    validateCidr(tunIpv4Text.trim(), 4)
+                    validateCidr(tunIpv6Text.trim(), 16)
+                    onSettingsChange(settings.copy(tunIpv4Cidr = tunIpv4Text.trim(), tunIpv6Cidr = tunIpv6Text.trim()))
+                    tunAddressError = null
+                }.onFailure { tunAddressError = it.message ?: "Некорректный адрес интерфейса" }
             }, Modifier.fillMaxWidth())
         }
         NxCard {
@@ -218,14 +255,93 @@ internal fun TrafficSettingsPage(settings: AppSettings, onSettingsChange: (AppSe
             }, Modifier.fillMaxWidth())
         }
         NxCard {
-            Text("DNS-серверы", color = Nx.Text, fontWeight = FontWeight.SemiBold)
-            Text("Провайдер DNS-over-HTTPS выбирается на экране «Маршруты»: Cloudflare, Google или Quad9. Bootstrap DNS для резолвинга адреса прокси вынесен отдельно и не направляется в пустой direct-outbound.", color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+            Text("DNS", color = Nx.Text, fontWeight = FontWeight.SemiBold)
+            Text("Внутренний локальный resolver, Fake DNS и транспорт внешнего DNS для sing-box 1.14. Bootstrap DNS используется для первичного разрешения адреса прокси.", color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
+            NxSwitchRow("Использовать локальный DNS", "Разрешать запросы системным resolver устройства вместо внешнего DNS внутри туннеля.", settings.localDnsEnabled, { onSettingsChange(settings.copy(localDnsEnabled = it)) })
+            NxSwitchRow("Использовать Fake DNS", "Возвращать fake-IP диапазоны 198.18.0.0/15 и 2001:2::/48 для A/AAAA запросов и связывать их с исходными доменами.", settings.fakeDnsEnabled, { onSettingsChange(settings.copy(fakeDnsEnabled = it)) })
+            Text("Транспорт удалённого DNS", color = Nx.Text, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp, bottom = 8.dp))
+            NxSegmented(listOf("DoH", "DoT", "DoQ", "DoH3", "UDP"), listOf("https", "tls", "quic", "h3", "udp").indexOf(settings.remoteDnsProtocol).coerceAtLeast(0)) {
+                onSettingsChange(settings.copy(remoteDnsProtocol = listOf("https", "tls", "quic", "h3", "udp")[it]))
+            }
+            OutlinedTextField(remoteDnsAddressText, { remoteDnsAddressText = it.trim().take(64); dnsError = null }, Modifier.fillMaxWidth(), label = { Text("Удалённый DNS · IP") }, singleLine = true, colors = nxFieldColors())
+            OutlinedTextField(remoteDnsNameText, { remoteDnsNameText = it.trim().take(253); dnsError = null }, Modifier.fillMaxWidth(), label = { Text("TLS server_name") }, singleLine = true, colors = nxFieldColors())
+            OutlinedTextField(bootstrapDnsText, { bootstrapDnsText = it.trim().take(64); dnsError = null }, Modifier.fillMaxWidth(), label = { Text("Bootstrap DNS · IP") }, singleLine = true, colors = nxFieldColors())
+            OutlinedTextField(bootstrapDnsNameText, { bootstrapDnsNameText = it.trim().take(253); dnsError = null }, Modifier.fillMaxWidth(), label = { Text("Bootstrap TLS server_name") }, singleLine = true, colors = nxFieldColors())
+            dnsError?.let { Text(it, color = Nx.Red, fontSize = 12.sp) }
+            NxPrimaryButton("Сохранить DNS", {
+                runCatching {
+                    IpLiteralParser.parse(remoteDnsAddressText.trim())
+                    IpLiteralParser.parse(bootstrapDnsText.trim())
+                    require(remoteDnsNameText.matches(Regex("[A-Za-z0-9.-]{1,253}"))) { "Некорректное TLS-имя удалённого DNS" }
+                    require(bootstrapDnsNameText.matches(Regex("[A-Za-z0-9.-]{1,253}"))) { "Некорректное TLS-имя bootstrap DNS" }
+                    onSettingsChange(settings.copy(remoteDnsAddress = remoteDnsAddressText.trim(), remoteDnsServerName = remoteDnsNameText.trim(), bootstrapDnsAddress = bootstrapDnsText.trim(), bootstrapDnsServerName = bootstrapDnsNameText.trim()))
+                    dnsError = null
+                }.onFailure { dnsError = it.message ?: "Некорректные DNS-параметры" }
+            }, Modifier.fillMaxWidth())
+            Text("Отдельный локальный DNS-порт из старых клиентов (например, 10853) не нужен при TUN DNS hijack sing-box: DNS перехватывается ядром внутри TUN, а не через локальный UDP listener приложения.", color = Nx.Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
+        }
+        NxCard {
+            Text("Локальные SOCKS5 / HTTP прокси", color = Nx.Text, fontWeight = FontWeight.SemiBold)
+            Text("Поднимаются только пока запущен VPN-сервис. По умолчанию слушают 127.0.0.1; LAN требует авторизации.", color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
+            NxSwitchRow("Включить локальные прокси", "Отдельный SOCKS5 inbound и отдельный HTTP inbound внутри sing-box.", settings.localProxyEnabled, { onSettingsChange(settings.copy(localProxyEnabled = it, localProxyAllowLan = if (it) settings.localProxyAllowLan else false)) })
+            NxSwitchRow("Разрешить доступ из LAN", "Открывает слушатели на всех сетевых интерфейсах. Включение автоматически требует пароль.", settings.localProxyAllowLan, { onSettingsChange(settings.copy(localProxyEnabled = true, localProxyAllowLan = it, localProxyAuthEnabled = true)) })
+            NxSwitchRow("Авторизация SOCKS5/HTTP", "При выключении доступ возможен только с локального устройства; для LAN авторизация обязательна.", settings.localProxyAuthEnabled, { onSettingsChange(settings.copy(localProxyAuthEnabled = it, localProxyAllowLan = if (it) settings.localProxyAllowLan else false)) })
+            OutlinedTextField(socksPortText, { socksPortText = it.filter(Char::isDigit).take(5); proxyError = null }, Modifier.fillMaxWidth(), label = { Text("SOCKS5 порт") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, colors = nxFieldColors())
+            OutlinedTextField(httpPortText, { httpPortText = it.filter(Char::isDigit).take(5); proxyError = null }, Modifier.fillMaxWidth(), label = { Text("HTTP порт") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, colors = nxFieldColors())
+            OutlinedTextField(proxyUserText, { proxyUserText = it.filterNot(Char::isWhitespace).take(64); proxyError = null }, Modifier.fillMaxWidth(), label = { Text("Логин") }, singleLine = true, colors = nxFieldColors())
+            OutlinedTextField(proxyPasswordText, { proxyPasswordText = it.take(128); proxyError = null }, Modifier.fillMaxWidth(), label = { Text("Пароль") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), colors = nxFieldColors())
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = { onCopy("SOCKS5/HTTP", "${proxyUserText}:${proxyPasswordText}") }) { Text("Копировать учётные данные", color = Nx.Violet) }
+                TextButton(onClick = {
+                    val random = ByteArray(24).also { java.security.SecureRandom().nextBytes(it) }
+                    proxyPasswordText = random.joinToString("") { byte -> "%02x".format(byte) }
+                    proxyError = null
+                }) { Text("Новый пароль", color = Nx.Violet) }
+            }
+            TextButton(onClick = {
+                val secureRandom = java.security.SecureRandom()
+                val userBytes = ByteArray(6).also(secureRandom::nextBytes)
+                val passwordBytes = ByteArray(24).also(secureRandom::nextBytes)
+                proxyUserText = "nx_" + userBytes.joinToString("") { byte -> "%02x".format(byte) }
+                proxyPasswordText = passwordBytes.joinToString("") { byte -> "%02x".format(byte) }
+                proxyError = null
+            }) { Text("Сбросить логин/пароль", color = Nx.Violet) }
+            proxyError?.let { Text(it, color = Nx.Red, fontSize = 12.sp) }
+            NxPrimaryButton("Сохранить прокси", {
+                val socks = socksPortText.toIntOrNull(); val http = httpPortText.toIntOrNull()
+                if (socks == null || http == null || socks !in 1024..65535 || http !in 1024..65535 || socks == http) proxyError = "Порты должны быть разными числами 1024–65535"
+                else if (proxyUserText.isBlank() || proxyPasswordText.length !in 16..128) proxyError = "Логин обязателен, пароль должен быть длиной 16–128 символов"
+                else if (settings.localProxyAllowLan && !settings.localProxyAuthEnabled) proxyError = "Для доступа из LAN требуется авторизация"
+                else {
+                    onSettingsChange(settings.copy(localSocksPort = socks, localHttpPort = http, localProxyUsername = proxyUserText, localProxyPassword = proxyPasswordText))
+                    proxyError = null
+                }
+            }, Modifier.fillMaxWidth())
+        }
+        NxCard {
+            Text("UDP / XUDP", color = Nx.Text, fontWeight = FontWeight.SemiBold)
+            Text("Кодирование XUDP настраивается только для VLESS; другие протоколы используют собственный формат пакетов. UDP-фрагментация — отдельное dial-поле sing-box.", color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
+            Text("Кодирование UDP для VLESS", color = Nx.Text, fontWeight = FontWeight.Medium)
+            NxSegmented(listOf("XUDP", "PacketAddr", "Отключено"), listOf("xudp", "packetaddr", "disabled").indexOf(settings.vlessPacketEncoding).coerceAtLeast(0)) {
+                onSettingsChange(settings.copy(vlessPacketEncoding = listOf("xudp", "packetaddr", "disabled")[it]))
+            }
+            NxSwitchRow("UDP-фрагментация", "Разрешить фрагментацию UDP на уровне dial-параметров sing-box. Поддержка зависит от типа outbound и сервера.", settings.udpFragmentEnabled, { onSettingsChange(settings.copy(udpFragmentEnabled = it)) })
+        }
+        NxCard {
+            Text("Политика QUIC", color = Nx.Text, fontWeight = FontWeight.SemiBold)
+            Text("Управление обнаруженным QUIC-трафиком. Чтобы разделение работало, включите sniffing.", color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
+            NxSegmented(listOf("Через VPN", "Напрямую", "Блокировать"), listOf("proxy", "direct", "reject").indexOf(settings.quicMode).coerceAtLeast(0)) { onSettingsChange(settings.copy(quicMode = listOf("proxy", "direct", "reject")[it], sniffingEnabled = if (it == 0) settings.sniffingEnabled else true)) }
+        }
+        NxCard {
+            Text("Тип TLS-фрагментации", color = Nx.Text, fontWeight = FontWeight.SemiBold)
+            NxSegmented(listOf("TLS record", "Client hello"), if (settings.tlsFragmentMode == "record") 0 else 1) { onSettingsChange(settings.copy(tlsFragmentMode = if (it == 0) "record" else "hello", tlsRecordFragment = true)) }
+            Text("Фрагментация применяется только к outbound с TLS и поддержкой параметров ядра sing-box. Отдельная произвольная фрагментация UDP/IP из V2RayTun не переносится в sing-box как фиктивная опция.", color = Nx.Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
         }
     }
 }
 
 @Composable
-internal fun AppPreferencesPage(settings: AppSettings, onSettingsChange: (AppSettings) -> Unit, onOpenAppDetails: () -> Unit, onBack: () -> Unit) {
+internal fun AppPreferencesPage(settings: AppSettings, onSettingsChange: (AppSettings) -> Unit, onOpenAppDetails: () -> Unit, onOpenVpnSettings: () -> Unit, onRequestBatteryExemption: () -> Unit, batteryOptimizationIgnored: Boolean, onBack: () -> Unit) {
     FeaturePage("Настройки приложения", "Поведение Tornex и отображение", onBack) {
         NxCard {
             NxSwitchRow("Автоподключение при запуске", "Подключиться к выбранному профилю после открытия Tornex. Это не гарантирует автозапуск после перезагрузки телефона.", settings.autoConnectOnLaunch, { onSettingsChange(settings.copy(autoConnectOnLaunch = it)) })
@@ -233,6 +349,7 @@ internal fun AppPreferencesPage(settings: AppSettings, onSettingsChange: (AppSet
             NxSwitchRow("Показывать скорость в уведомлении", "Показывать входящую и исходящую скорость по данным libbox или системных счётчиков Android.", settings.showSpeedInNotification, { onSettingsChange(settings.copy(showSpeedInNotification = it)) })
             NxSwitchRow("Прокрутка длинных названий", "Разрешить отображение длинных названий сервера без обрезки.", settings.scrollLongNames, { onSettingsChange(settings.copy(scrollLongNames = it)) })
             NxSwitchRow("Фильтрация профилей по типу сети", "Профили с метками WIFI показываются в Wi‑Fi; LTE/MOBILE — в мобильной сети. Профили без метки остаются видимыми.", settings.filterProfilesByNetwork, { onSettingsChange(settings.copy(filterProfilesByNetwork = it)) })
+            NxSwitchRow("Подтверждать удаление", "Запрашивать подтверждение перед удалением конфигурации или подписки.", settings.confirmDelete, { onSettingsChange(settings.copy(confirmDelete = it)) })
         }
         NxCard {
             Text("Уровень логирования ядра", color = Nx.Text, fontWeight = FontWeight.SemiBold)
@@ -253,12 +370,18 @@ internal fun AppPreferencesPage(settings: AppSettings, onSettingsChange: (AppSet
         }
         NxCard {
             Text("Фоновая работа Android", color = Nx.Text, fontWeight = FontWeight.SemiBold)
-            Text("Для длительной работы фоновых задач проверьте ограничения батареи и автозапуска в настройках устройства. Названия пунктов различаются у производителей.", color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp, bottom = 10.dp))
+            Text("Для автоматического запуска после перезагрузки включите Tornex в системном разделе Always-on VPN. Для блокировки трафика вне VPN отдельно включите системный Kill switch. Android управляет этими параметрами; приложение не может включить их скрытно.", color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp, bottom = 10.dp))
+            NxGhostButton("Настройки Always-on VPN / Kill switch", onOpenVpnSettings, Modifier.fillMaxWidth())
+            NxGhostButton("Открыть настройки батареи", onRequestBatteryExemption, Modifier.fillMaxWidth())
+            Text(if (batteryOptimizationIgnored) "Оптимизация батареи для Tornex отключена." else "Оптимизация батареи активна. Android или оболочка производителя могут ограничивать фоновую работу VPN.", color = Nx.Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
             NxGhostButton("Открыть сведения о Tornex", onOpenAppDetails, Modifier.fillMaxWidth())
         }
         NxCard {
-            Text("Тема и язык", color = Nx.Text, fontWeight = FontWeight.SemiBold)
-            Text("Сейчас приложение использует тёмную тему Tornex и русский язык. Для выбора языка нужны полноценные локализованные ресурсы; поэтому пока не показываю неработающие переключатели.", color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+            Text("Тема интерфейса", color = Nx.Text, fontWeight = FontWeight.SemiBold)
+            NxSegmented(listOf("Системная", "Тёмная", "Светлая"), listOf("system", "dark", "light").indexOf(settings.themeMode).coerceAtLeast(0)) {
+                onSettingsChange(settings.copy(themeMode = listOf("system", "dark", "light")[it]))
+            }
+            Text("Интерфейс локализован на русский язык. Переключатель языка появится после добавления полного набора переводов; неработающий выбор языка не показывается.", color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
         }
     }
 }
@@ -274,6 +397,7 @@ internal fun UrlSchemesPage(onBack: () -> Unit, onCopy: (String, String) -> Unit
         "Подключить" to "tornex://control/start",
         "Отключить" to "tornex://control/stop",
         "Перезапустить службу" to "tornex://control/restart",
+        "Переключить VPN" to "tornex://control/toggle",
         "Обновить подписки" to "tornex://control/update"
     )
     FeaturePage("Схемы URL", "Скопируйте ссылку для внешнего запуска Tornex", onBack) {
@@ -301,6 +425,7 @@ internal fun UrlSchemesPage(onBack: () -> Unit, onCopy: (String, String) -> Unit
 
 @Composable
 internal fun TrafficPresetsPage(settings: AppSettings, onSettingsChange: (AppSettings) -> Unit, onBack: () -> Unit) {
+    var error by remember { mutableStateOf<String?>(null) }
     val presetIds = listOf("basic", "ru_direct", "tracker_block", "social_proxy")
     val presetNames = listOf("Базовый набор", ".RU / .SU напрямую", "Блокировка трекеров", "Социальные сети через VPN")
     val descriptions = listOf(
@@ -312,7 +437,7 @@ internal fun TrafficPresetsPage(settings: AppSettings, onSettingsChange: (AppSet
     FeaturePage("Правила трафика", "Встроенные политики и пресеты маршрутизации", onBack) {
         NxCard {
             Text("Использовать пресет", color = Nx.Text, fontWeight = FontWeight.SemiBold)
-            Text("Пресет добавляет правила перед пользовательскими. Существующие правила сохраняются.", color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
+            Text("Пресет добавляет правила перед пользовательскими. Существующие правила сохраняются. После изменения пересоздайте подключение.", color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
             NxSwitchRow("Применять выбранный пресет", "Отключите, чтобы временно использовать только пользовательские правила.", settings.useTrafficPreset, { onSettingsChange(settings.copy(useTrafficPreset = it)) })
         }
         presetIds.forEachIndexed { index, id ->
@@ -328,8 +453,28 @@ internal fun TrafficPresetsPage(settings: AppSettings, onSettingsChange: (AppSet
         }
         NxCard {
             Text("Правила сообщества", color = Nx.Text, fontWeight = FontWeight.SemiBold)
-            Text("Tornex пока не загружает сторонний каталог пресетов автоматически. Добавляйте доверенные списки через экран Rule-set и проверяйте их источник и содержимое перед включением.", color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp))
+            Text("Готовые SRS rule-set для sing-box. Выберите действие для набора: Direct, Proxy или Block. Источники размещены в ветке sing проекта MetaCubeX.", color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp, bottom = 8.dp))
         }
+        COMMUNITY_RULE_CATALOG.forEach { catalogItem ->
+            val exists = settings.remoteRuleSets.any { it.tag == catalogItem.tag || it.url == catalogItem.url }
+            NxCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(catalogItem.name, color = Nx.Text, fontWeight = FontWeight.SemiBold)
+                        Text("${catalogItem.tag} · ${catalogItem.outbound.uppercase()}", color = Nx.Muted, fontSize = 11.sp)
+                        Text(catalogItem.url, color = Nx.Muted, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                    TextButton(enabled = !exists && settings.remoteRuleSets.size < 20, onClick = {
+                        val item = catalogItem.ruleSet.copy(id = UUID.randomUUID().toString())
+                        val next = settings.remoteRuleSets + item
+                        runCatching { RoutingPolicyCompiler.buildRoute(settings.copy(remoteRuleSets = next), "proxy") }
+                            .onSuccess { onSettingsChange(settings.copy(remoteRuleSets = next)); error = null }
+                            .onFailure { error = it.message ?: "Не удалось добавить набор" }
+                    }) { Text(if (exists) "Добавлен" else if (settings.remoteRuleSets.size >= 20) "Лимит" else "Добавить") }
+                }
+            }
+        }
+        error?.let { NxCard(borderColor = Nx.Red) { Text(it, color = Nx.Red, fontSize = 12.sp) } }
     }
 }
 
@@ -397,7 +542,8 @@ private fun RouteRuleDialog(initial: TrafficRouteRule?, onDismiss: () -> Unit, o
                 OutlinedTextField(ips, { ips = it.take(3000) }, label = { Text("IP/CIDR (по одному на строку)") }, minLines = 2, modifier = Modifier.fillMaxWidth(), colors = nxFieldColors())
                 OutlinedTextField(ports, { ports = it.filter { ch -> ch.isDigit() || ch == ',' || ch == '-' }.take(128) }, label = { Text("Порты, например 80,443,1000-2000") }, modifier = Modifier.fillMaxWidth(), colors = nxFieldColors())
                 Text("Сеть", color = Nx.Text, fontWeight = FontWeight.SemiBold)
-                NxSegmented(listOf("Все", "TCP", "UDP"), listOf("all", "tcp", "udp").indexOf(network).coerceAtLeast(0)) { network = listOf("all", "tcp", "udp")[it] }
+                Text("ICMP — это правило маршрутизации ICMP-пакетов, а не самостоятельный ping-тест сервера.", color = Nx.Muted, fontSize = 10.sp)
+                NxSegmented(listOf("Все", "TCP", "UDP", "ICMP"), listOf("all", "tcp", "udp", "icmp").indexOf(network).coerceAtLeast(0)) { network = listOf("all", "tcp", "udp", "icmp")[it] }
                 Text("Действие", color = Nx.Text, fontWeight = FontWeight.SemiBold)
                 NxSegmented(listOf("Proxy", "Direct", "Block"), listOf("proxy", "direct", "block").indexOf(outbound).coerceAtLeast(0)) { outbound = listOf("proxy", "direct", "block")[it] }
                 error?.let { Text(it, color = Nx.Red, fontSize = 12.sp) }
@@ -422,6 +568,27 @@ private fun RouteRuleDialog(initial: TrafficRouteRule?, onDismiss: () -> Unit, o
     )
 }
 
+private data class CommunityRuleCatalogItem(
+    val name: String,
+    val ruleSet: RemoteRuleSet
+) {
+    val tag: String get() = ruleSet.tag
+    val url: String get() = ruleSet.url
+    val outbound: String get() = ruleSet.outbound
+}
+
+private val COMMUNITY_RULE_CATALOG = listOf(
+    CommunityRuleCatalogItem("Китай · домены напрямую", RemoteRuleSet(id = "catalog-geosite-cn", tag = "geosite-cn", url = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/cn.srs", format = "binary", outbound = "direct")),
+    CommunityRuleCatalogItem("Китай · IP напрямую", RemoteRuleSet(id = "catalog-geoip-cn", tag = "geoip-cn", url = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geoip/cn.srs", format = "binary", outbound = "direct")),
+    CommunityRuleCatalogItem("Реклама и трекеры · блокировать", RemoteRuleSet(id = "catalog-ads", tag = "geosite-category-ads-all", url = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/category-ads-all.srs", format = "binary", outbound = "block")),
+    CommunityRuleCatalogItem("YouTube · через прокси", RemoteRuleSet(id = "catalog-youtube", tag = "geosite-youtube", url = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo-lite/geosite/youtube.srs", format = "binary", outbound = "proxy")),
+    CommunityRuleCatalogItem("Twitter / X · через прокси", RemoteRuleSet(id = "catalog-twitter", tag = "geosite-twitter", url = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo-lite/geosite/twitter.srs", format = "binary", outbound = "proxy")),
+    CommunityRuleCatalogItem("TikTok · через прокси", RemoteRuleSet(id = "catalog-tiktok", tag = "geosite-tiktok", url = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo-lite/geosite/tiktok.srs", format = "binary", outbound = "proxy")),
+    CommunityRuleCatalogItem("Telegram · через прокси", RemoteRuleSet(id = "catalog-telegram", tag = "geosite-telegram", url = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo-lite/geosite/telegram.srs", format = "binary", outbound = "proxy")),
+    CommunityRuleCatalogItem("Netflix · через прокси", RemoteRuleSet(id = "catalog-netflix", tag = "geosite-netflix", url = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo-lite/geosite/netflix.srs", format = "binary", outbound = "proxy")),
+    CommunityRuleCatalogItem("Google · через прокси", RemoteRuleSet(id = "catalog-google", tag = "geosite-google", url = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo-lite/geosite/google.srs", format = "binary", outbound = "proxy"))
+)
+
 @Composable
 internal fun GeoResourcesPage(settings: AppSettings, onSettingsChange: (AppSettings) -> Unit, onBack: () -> Unit) {
     var showEditor by remember { mutableStateOf(false) }
@@ -432,6 +599,27 @@ internal fun GeoResourcesPage(settings: AppSettings, onSettingsChange: (AppSetti
             Text("Формат ресурсов", color = Nx.Text, fontWeight = FontWeight.SemiBold)
             Text("Текущая версия sing-box использует rule-set: SRS (binary) или JSON source. Старые geosite.dat / geoip.dat от V2RayTun не являются прямой заменой и не импортируются как есть. Добавьте HTTPS URL к совместимому .srs либо source JSON.", color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp))
             NxPrimaryButton("Добавить rule-set", { editing = null; showEditor = true }, Modifier.fillMaxWidth())
+        }
+        NxCard {
+            Text("Проверенные rule-set сообщества", color = Nx.Text, fontWeight = FontWeight.SemiBold)
+            Text("Это актуальные SRS-наборы для sing-box, а не старые geoip.dat/geosite.dat. Добавляются как удалённые rule-set и загружаются ядром по HTTPS.", color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
+            COMMUNITY_RULE_CATALOG.forEach { catalogItem ->
+                val item = catalogItem.ruleSet
+                val exists = settings.remoteRuleSets.any { it.tag == item.tag || it.url == item.url }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(item.tag, color = Nx.Text, fontSize = 13.sp)
+                        Text(item.url, color = Nx.Muted, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                    TextButton(enabled = !exists && settings.remoteRuleSets.size < 20, onClick = {
+                        val added = item.copy(id = UUID.randomUUID().toString())
+                        val next = settings.remoteRuleSets + added
+                        runCatching { RoutingPolicyCompiler.buildRoute(settings.copy(remoteRuleSets = next), "proxy") }
+                            .onSuccess { onSettingsChange(settings.copy(remoteRuleSets = next)); error = null }
+                            .onFailure { error = it.message ?: "Не удалось добавить набор" }
+                    }) { Text(if (exists) "Добавлен" else if (settings.remoteRuleSets.size >= 20) "Лимит" else "Добавить") }
+                }
+            }
         }
         settings.remoteRuleSets.forEach { set ->
             NxCard {

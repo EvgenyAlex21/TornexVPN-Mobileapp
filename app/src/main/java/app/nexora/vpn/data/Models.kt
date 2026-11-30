@@ -39,7 +39,7 @@ data class TrafficRouteRule(
     val domains: List<String> = emptyList(),
     val ipCidrs: List<String> = emptyList(),
     val ports: String = "",
-    /** all, tcp, udp */
+    /** all, tcp, udp, icmp */
     val network: String = "all",
     /** proxy, direct, block */
     val outbound: String = "proxy"
@@ -82,6 +82,9 @@ data class AppSettings(
     // sing-box traffic/core options consumed by SingBoxConfigBuilder.
     val sniffingEnabled: Boolean = true,
     val mtu: Int = 1400,
+    /** Android TUN interface addresses, stored as strict CIDR literals. */
+    val tunIpv4Cidr: String = "172.19.0.1/30",
+    val tunIpv6Cidr: String = "fdfe:dcba:9876::1/126",
     val dnsStrategy: String = "prefer_ipv4",
     val preferIpv6: Boolean = false,
     val multiplexEnabled: Boolean = false,
@@ -101,7 +104,34 @@ data class AppSettings(
     val routeRules: List<TrafficRouteRule> = emptyList(),
     val remoteRuleSets: List<RemoteRuleSet> = emptyList(),
     val useTrafficPreset: Boolean = false,
-    val trafficPresetId: String = "basic"
+    val trafficPresetId: String = "basic",
+    // DNS options supported by sing-box 1.14.x.
+    val localDnsEnabled: Boolean = false,
+    val fakeDnsEnabled: Boolean = false,
+    val remoteDnsProtocol: String = "https",
+    val remoteDnsAddress: String = "1.1.1.1",
+    val remoteDnsServerName: String = "cloudflare-dns.com",
+    val bootstrapDnsAddress: String = "223.5.5.5",
+    val bootstrapDnsServerName: String = "dns.alidns.com",
+    // Optional loopback SOCKS5/HTTP mixed inbounds. LAN exposure is opt-in and authenticated.
+    val localProxyEnabled: Boolean = false,
+    val localProxyAllowLan: Boolean = false,
+    val localProxyAuthEnabled: Boolean = true,
+    val localSocksPort: Int = 10808,
+    val localHttpPort: Int = 10809,
+    val localProxyUsername: String = "tornex",
+    val localProxyPassword: String = java.util.UUID.randomUUID().toString().replace("-", ""),
+    // QUIC traffic is handled explicitly; default retains proxy routing.
+    val quicMode: String = "proxy",
+    val tlsFragmentMode: String = "record",
+    /** xudp, packetaddr or disabled; used by VLESS outbounds. */
+    val vlessPacketEncoding: String = "xudp",
+    /** sing-box dial-field UDP fragmentation for compatible proxy outbounds. */
+    val udpFragmentEnabled: Boolean = false,
+    // Android/app behavior.
+    val confirmDelete: Boolean = true,
+    val allowInsecureSubscriptionCertificates: Boolean = false,
+    val themeMode: String = "dark"
 )
 
 data class AppSnapshot(
@@ -122,6 +152,8 @@ internal fun vpnRuntimeConfigChanged(previous: AppSettings, current: AppSettings
         previous.bypassLan != current.bypassLan ||
         previous.sniffingEnabled != current.sniffingEnabled ||
         previous.mtu != current.mtu ||
+        previous.tunIpv4Cidr != current.tunIpv4Cidr ||
+        previous.tunIpv6Cidr != current.tunIpv6Cidr ||
         previous.dnsStrategy != current.dnsStrategy ||
         previous.preferIpv6 != current.preferIpv6 ||
         previous.multiplexEnabled != current.multiplexEnabled ||
@@ -135,4 +167,22 @@ internal fun vpnRuntimeConfigChanged(previous: AppSettings, current: AppSettings
         previous.remoteRuleSets != current.remoteRuleSets ||
         previous.useTrafficPreset != current.useTrafficPreset ||
         previous.trafficPresetId != current.trafficPresetId ||
-        previous.latencyTestUrl != current.latencyTestUrl
+        previous.latencyTestUrl != current.latencyTestUrl ||
+        previous.localDnsEnabled != current.localDnsEnabled ||
+        previous.fakeDnsEnabled != current.fakeDnsEnabled ||
+        previous.remoteDnsProtocol != current.remoteDnsProtocol ||
+        previous.remoteDnsAddress != current.remoteDnsAddress ||
+        previous.remoteDnsServerName != current.remoteDnsServerName ||
+        previous.bootstrapDnsAddress != current.bootstrapDnsAddress ||
+        previous.bootstrapDnsServerName != current.bootstrapDnsServerName ||
+        previous.localProxyEnabled != current.localProxyEnabled ||
+        previous.localProxyAllowLan != current.localProxyAllowLan ||
+        previous.localProxyAuthEnabled != current.localProxyAuthEnabled ||
+        previous.localSocksPort != current.localSocksPort ||
+        previous.localHttpPort != current.localHttpPort ||
+        previous.localProxyUsername != current.localProxyUsername ||
+        previous.localProxyPassword != current.localProxyPassword ||
+        previous.quicMode != current.quicMode ||
+        previous.tlsFragmentMode != current.tlsFragmentMode ||
+        previous.vlessPacketEncoding != current.vlessPacketEncoding ||
+        previous.udpFragmentEnabled != current.udpFragmentEnabled

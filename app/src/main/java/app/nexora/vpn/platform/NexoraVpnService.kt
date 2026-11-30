@@ -3,6 +3,8 @@ package app.tornex.vpn.platform
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Intent
+import android.content.ComponentName
+import android.service.quicksettings.TileService
 import android.content.pm.ServiceInfo
 import android.net.VpnService
 import android.net.TrafficStats
@@ -10,6 +12,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.Process
 import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -334,8 +337,11 @@ class TornexVpnService : VpnService() {
 
     private fun restoreAfterProcessRestart(startId: Int): Boolean {
         val preferences = getSharedPreferences(PREFERENCES, MODE_PRIVATE)
-        val shouldResume = preferences.getBoolean(PREF_WAS_ACTIVE, false) &&
-            preferences.getBoolean(PREF_AUTO_RECONNECT, true)
+        // Android Always-on is the authoritative startup trigger after reboot. Otherwise
+        // only restore a VPN that had been active and whose in-app reconnect option is on.
+        val systemAlwaysOn = isAndroidAlwaysOnConfigured()
+        val shouldResume = systemAlwaysOn || (preferences.getBoolean(PREF_WAS_ACTIVE, false) &&
+            preferences.getBoolean(PREF_AUTO_RECONNECT, true))
         if (!shouldResume || userRequestedStop) return false
 
         return runCatching {
@@ -363,9 +369,17 @@ class TornexVpnService : VpnService() {
         }.isSuccess
     }
 
+    private fun isAndroidAlwaysOnConfigured(): Boolean = runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            isAlwaysOn()
+        } else {
+            Settings.Secure.getString(contentResolver, "always_on_vpn_app") == packageName
+        }
+    }.getOrDefault(false)
+
     private fun loadReconnectConfigFromVault(): String? = runCatching {
         val snapshot = EncryptedProfileStore(noBackupFilesDir).load()
-        if (!snapshot.settings.autoReconnect) return@runCatching null
+        if (!snapshot.settings.autoReconnect && !isAndroidAlwaysOnConfigured()) return@runCatching null
         val selected = snapshot.nodes.firstOrNull { it.id == snapshot.selectedNodeId }
             ?: snapshot.nodes.firstOrNull()
             ?: return@runCatching null
@@ -637,6 +651,7 @@ class TornexVpnService : VpnService() {
             .putBoolean(PREF_WAS_ACTIVE, state == STATE_STARTING || state == STATE_TUN_READY)
             .apply()
         sendBroadcast(Intent(ACTION_STATUS).setPackage(packageName).putExtra(EXTRA_STATE, state).putExtra(EXTRA_MESSAGE, message))
+        runCatching { TileService.requestListeningState(this, ComponentName(this, TornexQuickSettingsTileService::class.java)) }
     }
 
     override fun onRevoke() {

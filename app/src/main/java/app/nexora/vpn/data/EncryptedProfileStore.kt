@@ -4,6 +4,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import org.json.JSONArray
 import org.json.JSONObject
+import app.tornex.vpn.engine.IpLiteralParser
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
@@ -129,6 +130,16 @@ class EncryptedProfileStore(private val directory: File) {
         return generator.generateKey()
     }
 
+    private fun validateCidr(value: String, expectedBytes: Int) {
+        require(value.length in 3..64 && value.count { it == '/' } == 1) { "Некорректный CIDR TUN" }
+        val addressText = value.substringBefore('/')
+        val prefix = value.substringAfter('/').toIntOrNull()
+            ?: throw IllegalArgumentException("Некорректная маска CIDR TUN")
+        val address = IpLiteralParser.parse(addressText)
+        require(address.address.size == expectedBytes) { if (expectedBytes == 4) "IPv4 TUN должен содержать IPv4-адрес" else "IPv6 TUN должен содержать IPv6-адрес" }
+        require(prefix in 0..(expectedBytes * 8)) { "Маска CIDR TUN вне допустимого диапазона" }
+    }
+
     private fun validateSnapshot(snapshot: AppSnapshot) {
         require(snapshot.nodes.size <= MAX_NODES) { "В хранилище не может быть больше 2000 серверов" }
         require(snapshot.subscriptions.size <= MAX_SUBSCRIPTIONS) { "В хранилище не может быть больше 200 подписок" }
@@ -198,6 +209,8 @@ class EncryptedProfileStore(private val directory: File) {
             "Интервал автообновления должен быть от 15 минут до 7 дней"
         }
         require(snapshot.settings.mtu in 1280..9000) { "MTU должен находиться в диапазоне 1280–9000" }
+        validateCidr(snapshot.settings.tunIpv4Cidr, expectedBytes = 4)
+        validateCidr(snapshot.settings.tunIpv6Cidr, expectedBytes = 16)
         require(snapshot.settings.dnsStrategy in setOf("prefer_ipv4", "prefer_ipv6", "ipv4_only", "ipv6_only")) {
             "Некорректная DNS-стратегия"
         }
@@ -208,13 +221,28 @@ class EncryptedProfileStore(private val directory: File) {
         require(snapshot.settings.logLevel in setOf("trace", "debug", "info", "warn", "error", "fatal", "panic")) { "Некорректный уровень журнала" }
         require(snapshot.settings.routeRules.size <= 100) { "Можно сохранить не более 100 пользовательских правил" }
         require(snapshot.settings.remoteRuleSets.size <= 20) { "Можно сохранить не более 20 удалённых rule-set" }
+        require(snapshot.settings.remoteDnsProtocol in setOf("https", "tls", "quic", "h3", "udp")) { "Некорректный транспорт DNS" }
+        require(snapshot.settings.remoteDnsAddress.length in 1..253 && !snapshot.settings.remoteDnsAddress.contains(Regex("\\s"))) { "Некорректный адрес удалённого DNS" }
+        IpLiteralParser.parse(snapshot.settings.remoteDnsAddress)
+        require(snapshot.settings.remoteDnsServerName.matches(Regex("[A-Za-z0-9.-]{1,253}"))) { "Некорректное TLS-имя удалённого DNS" }
+        require(snapshot.settings.bootstrapDnsAddress.length in 1..64 && !snapshot.settings.bootstrapDnsAddress.contains(Regex("\\s"))) { "Некорректный адрес bootstrap DNS" }
+        IpLiteralParser.parse(snapshot.settings.bootstrapDnsAddress)
+        require(snapshot.settings.bootstrapDnsServerName.matches(Regex("[A-Za-z0-9.-]{1,253}"))) { "Некорректное TLS-имя bootstrap DNS" }
+        require(snapshot.settings.localSocksPort in 1024..65535 && snapshot.settings.localHttpPort in 1024..65535 && snapshot.settings.localSocksPort != snapshot.settings.localHttpPort) { "Порты локального SOCKS/HTTP должны быть разными и находиться в диапазоне 1024–65535" }
+        require(snapshot.settings.localProxyUsername.length in 1..64 && snapshot.settings.localProxyUsername.none(Char::isWhitespace)) { "Некорректный логин локального прокси" }
+        require(snapshot.settings.localProxyPassword.length in 16..128) { "Пароль локального прокси должен содержать 16–128 символов" }
+        require(!snapshot.settings.localProxyAllowLan || (snapshot.settings.localProxyAuthEnabled && snapshot.settings.localProxyEnabled)) { "Доступ к локальному прокси из LAN требует включённой авторизации и самого прокси" }
+        require(snapshot.settings.quicMode in setOf("proxy", "direct", "reject")) { "Некорректная политика QUIC" }
+        require(snapshot.settings.tlsFragmentMode in setOf("record", "hello")) { "Некорректный режим TLS-фрагментации" }
+        require(snapshot.settings.vlessPacketEncoding in setOf("xudp", "packetaddr", "disabled")) { "Некорректное кодирование UDP-пакетов VLESS" }
+        require(snapshot.settings.themeMode in setOf("system", "dark", "light")) { "Некорректная тема приложения" }
         require(snapshot.settings.routeRules.map { it.id }.distinct().size == snapshot.settings.routeRules.size) { "Повторяющиеся ID правил маршрутизации" }
         snapshot.settings.routeRules.forEach { rule ->
             require(rule.id.isNotBlank() && rule.id.length <= 128) { "Некорректный ID правила маршрутизации" }
             require(rule.name.isNotBlank() && rule.name.length <= 128) { "Название правила должно содержать от 1 до 128 символов" }
             require(rule.domains.size <= 50 && rule.ipCidrs.size <= 50) { "В одном правиле допускается не более 50 доменов и IP-сетей" }
             require((rule.domains + rule.ipCidrs).all { it.isNotBlank() && it.length <= 253 }) { "Некорректное условие правила маршрутизации" }
-            require(rule.network in setOf("all", "tcp", "udp")) { "Некорректный сетевой протокол правила" }
+            require(rule.network in setOf("all", "tcp", "udp", "icmp")) { "Некорректный сетевой протокол правила" }
             require(rule.outbound in setOf("proxy", "direct", "block")) { "Некорректное действие правила" }
             require(rule.ports.length <= 128) { "Список портов слишком длинный" }
         }
@@ -301,6 +329,8 @@ class EncryptedProfileStore(private val directory: File) {
             put("subscriptionRefreshIntervalMinutes", snapshot.settings.subscriptionRefreshIntervalMinutes.coerceIn(15, 10080))
             put("sniffingEnabled", snapshot.settings.sniffingEnabled)
             put("mtu", snapshot.settings.mtu.coerceIn(1280, 9000))
+            put("tunIpv4Cidr", snapshot.settings.tunIpv4Cidr)
+            put("tunIpv6Cidr", snapshot.settings.tunIpv6Cidr)
             put("dnsStrategy", snapshot.settings.dnsStrategy)
             put("preferIpv6", snapshot.settings.preferIpv6)
             put("multiplexEnabled", snapshot.settings.multiplexEnabled)
@@ -317,6 +347,27 @@ class EncryptedProfileStore(private val directory: File) {
             put("filterProfilesByNetwork", snapshot.settings.filterProfilesByNetwork)
             put("useTrafficPreset", snapshot.settings.useTrafficPreset)
             put("trafficPresetId", snapshot.settings.trafficPresetId.take(64))
+            put("localDnsEnabled", snapshot.settings.localDnsEnabled)
+            put("fakeDnsEnabled", snapshot.settings.fakeDnsEnabled)
+            put("remoteDnsProtocol", snapshot.settings.remoteDnsProtocol)
+            put("remoteDnsAddress", snapshot.settings.remoteDnsAddress.take(253))
+            put("remoteDnsServerName", snapshot.settings.remoteDnsServerName.take(253))
+            put("bootstrapDnsAddress", snapshot.settings.bootstrapDnsAddress.take(64))
+            put("bootstrapDnsServerName", snapshot.settings.bootstrapDnsServerName.take(253))
+            put("localProxyEnabled", snapshot.settings.localProxyEnabled)
+            put("localProxyAllowLan", snapshot.settings.localProxyAllowLan)
+            put("localProxyAuthEnabled", snapshot.settings.localProxyAuthEnabled)
+            put("localSocksPort", snapshot.settings.localSocksPort)
+            put("localHttpPort", snapshot.settings.localHttpPort)
+            put("localProxyUsername", snapshot.settings.localProxyUsername.take(64))
+            put("localProxyPassword", snapshot.settings.localProxyPassword.take(128))
+            put("quicMode", snapshot.settings.quicMode)
+            put("tlsFragmentMode", snapshot.settings.tlsFragmentMode)
+            put("vlessPacketEncoding", snapshot.settings.vlessPacketEncoding)
+            put("udpFragmentEnabled", snapshot.settings.udpFragmentEnabled)
+            put("confirmDelete", snapshot.settings.confirmDelete)
+            put("allowInsecureSubscriptionCertificates", snapshot.settings.allowInsecureSubscriptionCertificates)
+            put("themeMode", snapshot.settings.themeMode)
             put("routeRules", JSONArray().apply {
                 snapshot.settings.routeRules.forEach { rule ->
                     put(JSONObject().apply {
@@ -336,7 +387,7 @@ class EncryptedProfileStore(private val directory: File) {
                 }
             })
         }
-        root.put("schemaVersion", 7)
+        root.put("schemaVersion", 9)
         root.put("nodes", nodes)
         root.put("subscriptions", subscriptions)
         root.put("settings", settings)
@@ -377,7 +428,7 @@ class EncryptedProfileStore(private val directory: File) {
     private fun decodeSnapshot(raw: String): AppSnapshot {
         val root = JSONObject(raw)
         val schemaVersion = root.optInt("schemaVersion", -1)
-        require(schemaVersion in 1..7) { "Неподдерживаемая версия хранилища" }
+        require(schemaVersion in 1..9) { "Неподдерживаемая версия хранилища" }
         val nodes = mutableListOf<NodeProfile>()
         val nodeArray = root.optJSONArray("nodes") ?: JSONArray()
         for (i in 0 until nodeArray.length()) {
@@ -444,6 +495,8 @@ class EncryptedProfileStore(private val directory: File) {
             subscriptionRefreshIntervalMinutes = settingsJson.optInt("subscriptionRefreshIntervalMinutes", 1440).coerceIn(15, 10080),
             sniffingEnabled = settingsJson.optBoolean("sniffingEnabled", true),
             mtu = settingsJson.optInt("mtu", 1400).coerceIn(1280, 9000),
+            tunIpv4Cidr = settingsJson.optString("tunIpv4Cidr", "172.19.0.1/30").take(64).ifBlank { "172.19.0.1/30" },
+            tunIpv6Cidr = settingsJson.optString("tunIpv6Cidr", "fdfe:dcba:9876::1/126").take(64).ifBlank { "fdfe:dcba:9876::1/126" },
             dnsStrategy = settingsJson.optString("dnsStrategy", "prefer_ipv4").takeIf { it in setOf("prefer_ipv4", "prefer_ipv6", "ipv4_only", "ipv6_only") } ?: "prefer_ipv4",
             preferIpv6 = settingsJson.optBoolean("preferIpv6", false),
             multiplexEnabled = settingsJson.optBoolean("multiplexEnabled", false),
@@ -460,6 +513,27 @@ class EncryptedProfileStore(private val directory: File) {
             filterProfilesByNetwork = settingsJson.optBoolean("filterProfilesByNetwork", false),
             useTrafficPreset = settingsJson.optBoolean("useTrafficPreset", false),
             trafficPresetId = settingsJson.optString("trafficPresetId", "basic").take(64),
+            localDnsEnabled = settingsJson.optBoolean("localDnsEnabled", false),
+            fakeDnsEnabled = settingsJson.optBoolean("fakeDnsEnabled", false),
+            remoteDnsProtocol = settingsJson.optString("remoteDnsProtocol", "https").takeIf { it in setOf("https", "tls", "quic", "h3", "udp") } ?: "https",
+            remoteDnsAddress = settingsJson.optString("remoteDnsAddress", when (settingsJson.optString("dnsMode", "cloudflare")) { "google" -> "8.8.8.8"; "quad9" -> "9.9.9.9"; else -> "1.1.1.1" }).take(253),
+            remoteDnsServerName = settingsJson.optString("remoteDnsServerName", when (settingsJson.optString("dnsMode", "cloudflare")) { "google" -> "dns.google"; "quad9" -> "dns.quad9.net"; else -> "cloudflare-dns.com" }).take(253).ifBlank { "cloudflare-dns.com" },
+            bootstrapDnsAddress = settingsJson.optString("bootstrapDnsAddress", "223.5.5.5").take(64),
+            bootstrapDnsServerName = settingsJson.optString("bootstrapDnsServerName", "dns.alidns.com").take(253).ifBlank { "dns.alidns.com" },
+            localProxyEnabled = settingsJson.optBoolean("localProxyEnabled", false),
+            localProxyAllowLan = settingsJson.optBoolean("localProxyAllowLan", false),
+            localProxyAuthEnabled = settingsJson.optBoolean("localProxyAuthEnabled", true),
+            localSocksPort = settingsJson.optInt("localSocksPort", 10808).coerceIn(1024, 65535),
+            localHttpPort = settingsJson.optInt("localHttpPort", 10809).coerceIn(1024, 65535),
+            localProxyUsername = settingsJson.optString("localProxyUsername", "tornex").filterNot(Char::isWhitespace).take(64).ifBlank { "tornex" },
+            localProxyPassword = settingsJson.optString("localProxyPassword").takeIf { it.length in 16..128 } ?: java.util.UUID.randomUUID().toString().replace("-", "") + java.util.UUID.randomUUID().toString().take(4),
+            quicMode = settingsJson.optString("quicMode", "proxy").takeIf { it in setOf("proxy", "direct", "reject") } ?: "proxy",
+            tlsFragmentMode = settingsJson.optString("tlsFragmentMode", "record").takeIf { it in setOf("record", "hello") } ?: "record",
+            vlessPacketEncoding = settingsJson.optString("vlessPacketEncoding", "xudp").takeIf { it in setOf("xudp", "packetaddr", "disabled") } ?: "xudp",
+            udpFragmentEnabled = settingsJson.optBoolean("udpFragmentEnabled", false),
+            confirmDelete = settingsJson.optBoolean("confirmDelete", true),
+            allowInsecureSubscriptionCertificates = settingsJson.optBoolean("allowInsecureSubscriptionCertificates", false),
+            themeMode = settingsJson.optString("themeMode", "dark").takeIf { it in setOf("system", "dark", "light") } ?: "dark",
             routeRules = (settingsJson.optJSONArray("routeRules") ?: JSONArray()).let { array ->
                 (0 until minOf(array.length(), 100)).mapNotNull { i ->
                     val item = array.optJSONObject(i) ?: return@mapNotNull null
@@ -471,7 +545,7 @@ class EncryptedProfileStore(private val directory: File) {
                         domains = (0 until minOf(domains.length(), 50)).map { domains.optString(it).take(253) },
                         ipCidrs = (0 until minOf(ips.length(), 50)).map { ips.optString(it).take(253) },
                         ports = item.optString("ports").take(128),
-                        network = item.optString("network", "all").takeIf { it in setOf("all", "tcp", "udp") } ?: "all",
+                        network = item.optString("network", "all").takeIf { it in setOf("all", "tcp", "udp", "icmp") } ?: "all",
                         outbound = item.optString("outbound", "proxy").takeIf { it in setOf("proxy", "direct", "block") } ?: "proxy"
                     )
                 }

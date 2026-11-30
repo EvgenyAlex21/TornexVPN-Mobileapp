@@ -5,6 +5,12 @@ import java.io.ByteArrayOutputStream
 import java.net.URI
 import java.net.URL
 import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLContext
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509TrustManager
+import javax.net.ssl.HostnameVerifier
+import java.security.SecureRandom
+import java.security.cert.X509Certificate
 
 /** HTTPS-only subscription loader with bounded redirects, timeouts and response size. */
 data class FetchedSubscription(
@@ -18,9 +24,9 @@ object SubscriptionFetcher {
     private const val MAX_REDIRECTS = 3
 
     /** Backwards-compatible body-only helper. */
-    fun fetch(urlText: String): String = fetchWithMetadata(urlText).body
+    fun fetch(urlText: String, allowInsecureTls: Boolean = false): String = fetchWithMetadata(urlText, allowInsecureTls).body
 
-    fun fetchWithMetadata(urlText: String): FetchedSubscription {
+    fun fetchWithMetadata(urlText: String, allowInsecureTls: Boolean = false): FetchedSubscription {
         var current = URI(urlText)
         require(current.scheme.equals("https", ignoreCase = true)) {
             "Подписки принимаются только по HTTPS"
@@ -30,6 +36,7 @@ object SubscriptionFetcher {
         repeat(MAX_REDIRECTS + 1) { redirectCount ->
             val connection = URL(current.toString()).openConnection() as HttpsURLConnection
             try {
+                if (allowInsecureTls) configureInsecureTlsForThisConnection(connection)
                 connection.connectTimeout = 12_000
                 connection.readTimeout = 15_000
                 connection.instanceFollowRedirects = false
@@ -82,4 +89,17 @@ object SubscriptionFetcher {
         }
         throw IllegalArgumentException("Не удалось загрузить подписку")
     }
+    /** Explicit opt-in only: trust-all is applied to this connection, never JVM-global defaults. */
+    private fun configureInsecureTlsForThisConnection(connection: HttpsURLConnection) {
+        val trustManager = object : X509TrustManager {
+            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
+            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
+        }
+        val context = SSLContext.getInstance("TLS")
+        context.init(null, arrayOf<TrustManager>(trustManager), SecureRandom())
+        connection.sslSocketFactory = context.socketFactory
+        connection.hostnameVerifier = HostnameVerifier { _, _ -> true }
+    }
+
 }

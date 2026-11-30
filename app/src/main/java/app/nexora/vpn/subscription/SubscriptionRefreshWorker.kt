@@ -33,7 +33,7 @@ class SubscriptionRefreshWorker(
             val subscription = current.subscriptions.firstOrNull { it.id == subscriptionId }
                 ?: return Result.success()
 
-            val fetched = withContext(Dispatchers.IO) { SubscriptionFetcher.fetchWithMetadata(subscription.url) }
+            val fetched = withContext(Dispatchers.IO) { SubscriptionFetcher.fetchWithMetadata(subscription.url, current.settings.allowInsecureSubscriptionCertificates) }
             val parsed = withContext(Dispatchers.Default) { ProfileParser.parseText(fetched.body).distinctBy { it.rawConfig } }
             if (parsed.isEmpty()) return Result.failure()
 

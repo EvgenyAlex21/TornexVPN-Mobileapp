@@ -16,7 +16,7 @@ object RoutingPolicyCompiler {
     const val MODE_INCLUDE = "include"
     const val MODE_EXCLUDE = "exclude"
 
-    fun buildRoute(settings: AppSettings, finalOutbound: String): JSONObject {
+    fun buildRoute(settings: AppSettings, finalOutbound: String, ruleSetDownloadDetour: String = finalOutbound): JSONObject {
         require(finalOutbound.isNotBlank()) { "Не задан конечный маршрут" }
         val packages = normalizePackageNames(settings.selectedPackages)
         val directDomains = normalizeDomains(settings.directDomains)
@@ -39,8 +39,16 @@ object RoutingPolicyCompiler {
         // before any rule that matches domain fields.
         val hasDomainMatchers = directDomains.isNotEmpty() || blockedDomains.isNotEmpty() ||
             effectiveRouteRules(settings).any { it.domains.isNotEmpty() }
-        if (settings.sniffingEnabled && hasDomainMatchers) {
+        if (settings.sniffingEnabled && (hasDomainMatchers || settings.quicMode != "proxy")) {
             rules.put(JSONObject().put("action", "sniff"))
+        }
+        if (settings.quicMode != "proxy") {
+            val quicRule = JSONObject().put("protocol", JSONArray().put("quic"))
+            when (settings.quicMode) {
+                "direct" -> quicRule.put("action", "route").put("outbound", "direct")
+                "reject" -> quicRule.put("action", "reject")
+            }
+            rules.put(quicRule)
         }
 
         val ipRulesExist = effectiveRouteRules(settings).any { it.ipCidrs.isNotEmpty() }
@@ -108,6 +116,9 @@ object RoutingPolicyCompiler {
                     .put("format", item.format)
                     .put("url", item.url)
                     .put("update_interval", "1d")
+                    // Sing-box 1.14 deprecates the implicit HTTP client used by
+                    // remote rule sets. Bind downloads to the selected VPN outbound.
+                    .put("http_client", JSONObject().put("detour", ruleSetDownloadDetour))
             )
         }
         if (ruleSets.length() > 0) result.put("rule_set", ruleSets)
