@@ -51,7 +51,15 @@ internal class AndroidLibboxPlatform(private val service: VpnService) {
     fun createProxy(): Any {
         val api = Class.forName("io.nekohasekai.libbox.PlatformInterface")
         return Proxy.newProxyInstance(api.classLoader, arrayOf(api)) { proxy, method, args ->
-            invokePlatform(proxy, method, args.orEmpty())
+            try {
+                invokePlatform(proxy, method, args.orEmpty())
+            } catch (error: Throwable) {
+                if (error is VirtualMachineError || error is ThreadDeath) throw error
+                // A Java exception escaping a gomobile callback can become a fatal Go
+                // panic. Log it and return a typed failure value instead of crossing JNI.
+                Log.e(TAG, "libbox PlatformInterface callback failed: ${method.name}", error)
+                callbackFailureValue(method)
+            }
         }
     }
 
@@ -83,6 +91,9 @@ internal class AndroidLibboxPlatform(private val service: VpnService) {
                 null
             }
             "openTun" -> openTun(args.firstOrNull() ?: error("TunOptions отсутствует"))
+            // The gomobile PlatformInterface contract requires a non-null ConnectionOwner.
+            // Returning null here makes sing-box dereference a nil owner in
+            // platformInterfaceWrapper.FindConnectionOwner while processing DNS packets.
             "findConnectionOwner" -> findConnectionOwner(args)
             "startDefaultInterfaceMonitor" -> startMonitor(args.firstOrNull())
             "closeDefaultInterfaceMonitor" -> closeMonitor(args.firstOrNull())
@@ -106,13 +117,49 @@ internal class AndroidLibboxPlatform(private val service: VpnService) {
                 cancelLibboxNotification(identifier, typeId)
                 null
             }
-            "startNeighborMonitor", "closeNeighborMonitor" ->
-                throw UnsupportedOperationException("Мониторинг ARP/neighbor table не поддерживается Android API Tornex")
-            "checkPlatformShell", "openShellSession", "lookupUser", "lookupSFTPServer", "readSystemSSHHostKey", "createBridge" ->
-                throw UnsupportedOperationException("Эта необязательная функция libbox не поддерживается Android-версией Tornex")
+            // These APIs are optional for the Android VPN use case. Returning a neutral
+            // value is safer than throwing UnsupportedOperationException through the
+            // gomobile/JNI callback boundary into the Go runtime.
+            "startNeighborMonitor", "closeNeighborMonitor", "checkPlatformShell" -> {
+                Log.d(TAG, "Optional libbox callback ignored on Android: ${method.name}")
+                null
+            }
+            "openShellSession", "lookupUser", "createBridge" -> {
+                Log.w(TAG, "Optional libbox callback is unavailable on Android: ${method.name}")
+                null
+            }
+            "lookupSFTPServer", "readSystemSSHHostKey" -> {
+                Log.w(TAG, "Optional libbox callback is unavailable on Android: ${method.name}")
+                ""
+            }
             "tailscaleHostname" -> ""
-            else -> throw UnsupportedOperationException("Неизвестный callback libbox: ${method.name}")
+            else -> {
+                Log.w(TAG, "Unknown libbox callback ${method.name}; returning a neutral value")
+                defaultCallbackValue(method.returnType)
+            }
         }
+    }
+
+    private fun callbackFailureValue(method: Method): Any? = when (method.name) {
+        // openTun returns an fd; -1 is the conventional invalid descriptor and is
+        // converted by sing-box into a tunnel-start error.
+        "openTun" -> -1
+        // This gomobile method has a non-null object contract. A Java null becomes
+        // a nil *ConnectionOwner in Go and can panic in platformInterfaceWrapper.
+        "findConnectionOwner" -> unknownConnectionOwner()
+        else -> defaultCallbackValue(method.returnType)
+    }
+
+    private fun defaultCallbackValue(returnType: Class<*>): Any? = when (returnType) {
+        java.lang.Boolean.TYPE -> false
+        java.lang.Byte.TYPE -> 0.toByte()
+        java.lang.Short.TYPE -> 0.toShort()
+        java.lang.Character.TYPE -> '\u0000'
+        java.lang.Integer.TYPE -> 0
+        java.lang.Long.TYPE -> 0L
+        java.lang.Float.TYPE -> 0f
+        java.lang.Double.TYPE -> 0.0
+        else -> null
     }
 
     private fun openTun(options: Any): Int {
@@ -198,7 +245,7 @@ internal class AndroidLibboxPlatform(private val service: VpnService) {
             val bypass = stringIterator(call(options, "getHTTPProxyBypassDomain"))
             builder.setHttpProxy(ProxyInfo.buildDirectProxy(host, port, bypass))
         } else if (proxyEnabled) {
-            throw UnsupportedOperationException("Системный HTTP proxy требует Android 10 или новее")
+            Log.w(TAG, "System HTTP proxy is not available before Android 10; continuing without it")
         }
 
         val descriptor = builder.establish() ?: throw IllegalStateException("Android не смог создать TUN-интерфейс")
@@ -223,31 +270,61 @@ internal class AndroidLibboxPlatform(private val service: VpnService) {
         }
     }
 
-    private fun findConnectionOwner(args: Array<out Any?>): Any? {
-        if (args.size < 5) return null
-        val protocol = (args[0] as Number).toInt()
-        val source = InetSocketAddress(args[1].toString(), (args[2] as Number).toInt())
-        val destination = InetSocketAddress(args[3].toString(), (args[4] as Number).toInt())
+    /**
+     * Always returns a real gomobile ConnectionOwner object. The Go wrapper in
+     * sing-box dereferences the returned object without a nil check. In particular,
+     * ConnectivityManager.getConnectionOwnerUid() commonly returns -1 for DNS and
+     * short-lived UDP flows; returning Java null in that case becomes a Go nil pointer
+     * and was the direct cause of the panic seen in the device log.
+     */
+    private fun unknownConnectionOwner(): Any {
+        val ownerClass = Class.forName("io.nekohasekai.libbox.ConnectionOwner")
+        val owner = ownerClass.getDeclaredConstructor().newInstance()
+        setBean(owner, "userId", -1)
+        setBean(owner, "userName", "")
+        setBean(owner, "processPath", "")
+        val iteratorType = Class.forName("io.nekohasekai.libbox.StringIterator")
+        LibboxReflection.invoke(owner, listOf("setAndroidPackageNames"), stringIteratorProxy(iteratorType, emptyList()))
+        return owner
+    }
+
+    private fun findConnectionOwner(args: Array<out Any?>): Any {
+        if (args.size < 5) return unknownConnectionOwner()
+        val protocol = (args[0] as? Number)?.toInt() ?: return unknownConnectionOwner()
+        val sourceAddress = args[1]?.toString()?.takeIf { it.isNotBlank() } ?: return unknownConnectionOwner()
+        val sourcePort = (args[2] as? Number)?.toInt() ?: return unknownConnectionOwner()
+        val destinationAddress = args[3]?.toString()?.takeIf { it.isNotBlank() } ?: return unknownConnectionOwner()
+        val destinationPort = (args[4] as? Number)?.toInt() ?: return unknownConnectionOwner()
+        if (sourcePort !in 0..65535 || destinationPort !in 0..65535) return unknownConnectionOwner()
 
         val ownerClass = Class.forName("io.nekohasekai.libbox.ConnectionOwner")
         val owner = if (Build.VERSION.SDK_INT >= 29) {
+            val source = InetSocketAddress(sourceAddress, sourcePort)
+            val destination = InetSocketAddress(destinationAddress, destinationPort)
             val uid = runCatching { connectivity.getConnectionOwnerUid(protocol, source, destination) }
+                .onFailure { Log.d(TAG, "Connection owner UID is unavailable for this flow", it) }
                 .getOrDefault(-1)
-            if (uid < 0) return null
+            if (uid < 0) return unknownConnectionOwner()
             ownerClass.getDeclaredConstructor().newInstance().also { setBean(it, "userId", uid) }
         } else {
             val libbox = Class.forName("io.nekohasekai.libbox.Libbox")
             val finder = libbox.methods.firstOrNull { it.name == "findConnectionOwner" && it.parameterCount == 5 }
-                ?: return null
+                ?: return unknownConnectionOwner()
             runCatching {
-                finder.invoke(null, protocol, source.hostString, source.port, destination.hostString, destination.port)
-            }.getOrNull() ?: return null
+                finder.invoke(null, protocol, sourceAddress, sourcePort, destinationAddress, destinationPort)
+            }.onFailure { Log.d(TAG, "Legacy connection owner lookup failed", it) }
+                .getOrNull() ?: return unknownConnectionOwner()
         }
-        val uid = number(call(owner, "getUserId", "userId")).toInt()
-        val packages = context.packageManager.getPackagesForUid(uid)?.toList().orEmpty()
+
+        val uid = runCatching { number(call(owner, "getUserId", "userId")).toInt() }.getOrDefault(-1)
+        val packages = if (uid >= 0) {
+            runCatching { context.packageManager.getPackagesForUid(uid)?.toList().orEmpty() }
+                .onFailure { Log.d(TAG, "Could not map connection owner UID to packages", it) }
+                .getOrDefault(emptyList())
+        } else emptyList()
         setBean(owner, "userName", packages.firstOrNull().orEmpty())
         val iteratorType = Class.forName("io.nekohasekai.libbox.StringIterator")
-        LibboxReflection.invokeOrNull(owner, listOf("setAndroidPackageNames"), stringIteratorProxy(iteratorType, packages))
+        LibboxReflection.invoke(owner, listOf("setAndroidPackageNames"), stringIteratorProxy(iteratorType, packages))
         return owner
     }
 
@@ -296,24 +373,63 @@ internal class AndroidLibboxPlatform(private val service: VpnService) {
 
     private fun localDnsTransport(returnType: Class<*>): Any {
         return Proxy.newProxyInstance(returnType.classLoader, arrayOf(returnType)) { proxy, method, args ->
-            when (method.name) {
-                "raw" -> false 
-                "lookup" -> {
-                    val exchangeContext = args?.getOrNull(0) ?: error("DNS ExchangeContext отсутствует")
-                    val network = args.getOrNull(1)?.toString().orEmpty().lowercase()
-                    val domain = args.getOrNull(2)?.toString().orEmpty().trim().trimEnd('.')
-                    require(network in setOf("ip", "ip4", "ip6")) { "Неподдерживаемый тип DNS-запроса" }
-                    require(domain.isNotBlank() && domain.length <= 253) { "Некорректное DNS-имя" }
-                    resolveOnUnderlyingNetwork(exchangeContext, network, domain)
-                    null
+            try {
+                when (method.name) {
+                    "raw" -> false
+                    "lookup" -> {
+                        val exchangeContext = args?.getOrNull(0)
+                        if (exchangeContext == null) {
+                            Log.e(TAG, "Local DNS lookup called without ExchangeContext")
+                        } else {
+                            try {
+                                val network = args.getOrNull(1)?.toString().orEmpty().lowercase()
+                                val domain = args.getOrNull(2)?.toString().orEmpty().trim().trimEnd('.')
+                                require(network in setOf("ip", "ip4", "ip6")) { "Unsupported DNS query network" }
+                                require(domain.isNotBlank() && domain.length <= 253) { "Invalid DNS domain" }
+                                resolveOnUnderlyingNetwork(exchangeContext, network, domain)
+                            } catch (error: Throwable) {
+                                if (error is VirtualMachineError || error is ThreadDeath) throw error
+                                Log.w(TAG, "Local DNS lookup callback failed (${error.javaClass.simpleName})", error)
+                                notifyDnsError(exchangeContext, DNS_ERROR_NETWORK)
+                            }
+                        }
+                        null
+                    }
+                    "exchange" -> {
+                        val exchangeContext = args?.firstOrNull()
+                        if (exchangeContext != null) notifyDnsError(exchangeContext, DNS_ERROR_NETWORK)
+                        Log.w(TAG, "Raw DNS exchange requested although raw mode is disabled")
+                        null
+                    }
+                    "toString" -> "TornexLocalDnsTransport"
+                    "hashCode" -> System.identityHashCode(proxy)
+                    "equals" -> proxy === args?.firstOrNull()
+                    else -> {
+                        Log.w(TAG, "Unknown LocalDNSTransport callback ${method.name}; returning a neutral value")
+                        defaultCallbackValue(method.returnType)
+                    }
                 }
-                "exchange" -> throw UnsupportedOperationException("Raw DNS exchange отключён для Android local resolver")
-                "toString" -> "TornexLocalDnsTransport"
-                "hashCode" -> System.identityHashCode(proxy)
-                "equals" -> proxy === args?.firstOrNull()
-                else -> throw UnsupportedOperationException("Неизвестный LocalDNSTransport callback: ${method.name}")
+            } catch (error: Throwable) {
+                if (error is VirtualMachineError || error is ThreadDeath) throw error
+                Log.e(TAG, "LocalDNSTransport callback failed: ${method.name}", error)
+                args?.firstOrNull()?.let { exchangeContext ->
+                    if (method.name == "lookup" || method.name == "exchange") {
+                        notifyDnsError(exchangeContext, DNS_ERROR_NETWORK)
+                    }
+                }
+                defaultCallbackValue(method.returnType)
             }
         }
+    }
+
+    private fun notifyDnsError(exchangeContext: Any, code: Int) {
+        runCatching { callWithArguments(exchangeContext, listOf("errorCode", "ErrorCode"), code) }
+            .onFailure { Log.w(TAG, "Unable to return local DNS error to libbox", it) }
+    }
+
+    private fun notifyDnsSuccess(exchangeContext: Any, addresses: List<String>) {
+        runCatching { callWithArguments(exchangeContext, listOf("success", "Success"), addresses.joinToString("\n")) }
+            .onFailure { Log.w(TAG, "Unable to return local DNS result to libbox", it) }
     }
 
     private fun resolveOnUnderlyingNetwork(exchangeContext: Any, requestedNetwork: String, domain: String) {
@@ -325,7 +441,10 @@ internal class AndroidLibboxPlatform(private val service: VpnService) {
                 "toString" -> "TornexLocalDnsCancellation"
                 "hashCode" -> System.identityHashCode(proxy)
                 "equals" -> proxy === args?.firstOrNull()
-                else -> throw UnsupportedOperationException("Неизвестный callback DNS-отмены: ${method.name}")
+                else -> {
+                    Log.w(TAG, "Unknown DNS cancellation callback ${method.name}; returning a neutral value")
+                    defaultCallbackValue(method.returnType)
+                }
             }
         }
         callWithArguments(exchangeContext, listOf("onCancel", "OnCancel"), cancellationCallback)
@@ -335,7 +454,7 @@ internal class AndroidLibboxPlatform(private val service: VpnService) {
                 if (cancelled.get()) return@execute
                 val network = underlyingNetwork.get()?.takeIf(::isPhysicalNetwork) ?: findUnderlyingNetwork()
                 if (network == null) {
-                    if (!cancelled.get()) callWithArguments(exchangeContext, listOf("errorCode", "ErrorCode"), 2)
+                    if (!cancelled.get()) notifyDnsError(exchangeContext, DNS_ERROR_NETWORK)
                     return@execute
                 }
                 try {
@@ -350,21 +469,22 @@ internal class AndroidLibboxPlatform(private val service: VpnService) {
                         .mapNotNull { it.hostAddress?.substringBefore('%') }
                         .distinct()
                     if (cancelled.get()) return@execute
-                    if (addresses.isEmpty()) callWithArguments(exchangeContext, listOf("errorCode", "ErrorCode"), 3)
-                    else callWithArguments(exchangeContext, listOf("success", "Success"), addresses.joinToString("\n"))
+                    if (addresses.isEmpty()) notifyDnsError(exchangeContext, DNS_ERROR_NO_RESULTS)
+                    else if (!cancelled.get()) notifyDnsSuccess(exchangeContext, addresses)
                 } catch (_: UnknownHostException) {
-                    if (!cancelled.get()) callWithArguments(exchangeContext, listOf("errorCode", "ErrorCode"), 3)
+                    if (!cancelled.get()) notifyDnsError(exchangeContext, DNS_ERROR_NO_RESULTS)
                 } catch (_: SecurityException) {
-                    if (!cancelled.get()) callWithArguments(exchangeContext, listOf("errorCode", "ErrorCode"), 2)
-                } catch (error: Exception) {
+                    if (!cancelled.get()) notifyDnsError(exchangeContext, DNS_ERROR_NETWORK)
+                } catch (error: Throwable) {
+                    if (error is VirtualMachineError || error is ThreadDeath) throw error
                     if (!cancelled.get()) {
-                        Log.w(TAG, "Local DNS lookup failed (${error.javaClass.simpleName})")
-                        callWithArguments(exchangeContext, listOf("errorCode", "ErrorCode"), 2)
+                        Log.w(TAG, "Local DNS lookup failed (${error.javaClass.simpleName})", error)
+                        notifyDnsError(exchangeContext, DNS_ERROR_NETWORK)
                     }
                 }
             }
         } catch (_: RejectedExecutionException) {
-            if (!cancelled.get()) callWithArguments(exchangeContext, listOf("errorCode", "ErrorCode"), 2)
+            if (!cancelled.get()) notifyDnsError(exchangeContext, DNS_ERROR_NETWORK)
         }
     }
 
@@ -564,13 +684,18 @@ internal class AndroidLibboxPlatform(private val service: VpnService) {
                 "toString" -> "TornexIterator(${values.size})"
                 "hashCode" -> System.identityHashCode(proxy)
                 "equals" -> proxy === args?.firstOrNull()
-                else -> throw UnsupportedOperationException("Неизвестный метод итератора libbox: ${method.name}")
+                else -> {
+                    Log.w(TAG, "Unknown libbox iterator callback ${method.name}; returning a neutral value")
+                    defaultCallbackValue(method.returnType)
+                }
             }
         }
     }
 
     companion object {
         private const val TAG = "TornexLibboxPlatform"
-        private const val INTERFACE_TYPE_OTHER = 3 
+        private const val INTERFACE_TYPE_OTHER = 3
+        private const val DNS_ERROR_NETWORK = 2
+        private const val DNS_ERROR_NO_RESULTS = 3
     }
 }

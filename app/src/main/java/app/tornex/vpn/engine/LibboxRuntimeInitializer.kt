@@ -38,8 +38,10 @@ object LibboxRuntimeInitializer {
             setRequired(options, "setTempPath", tempDir.absolutePath)
             setOptional(options, "setCommandServerListenPort", 0)
             setOptional(options, "setFixAndroidStack", android.os.Build.VERSION.SDK_INT in 26..27)
-            setOptional(options, "setLogMaxLines", 300L)
-            setOptional(options, "setDebug", false)
+            val debugBuild = app.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
+            setOptional(options, "setLogMaxLines", if (debugBuild) 2_000L else 300L)
+            // sing-box's native Go logger is intentionally verbose only in debug builds.
+            setOptional(options, "setDebug", debugBuild)
             val packageInfo = app.packageManager.getPackageInfo(app.packageName, 0)
             val appVersionCode = if (android.os.Build.VERSION.SDK_INT >= 28) {
                 packageInfo.longVersionCode

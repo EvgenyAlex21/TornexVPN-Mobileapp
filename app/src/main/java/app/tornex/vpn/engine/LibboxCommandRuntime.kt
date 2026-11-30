@@ -1,6 +1,7 @@
 package app.tornex.vpn.engine
 
 import android.content.Context
+import android.util.Log
 import android.net.VpnService
 import app.tornex.vpn.platform.AndroidLibboxPlatform
 import app.tornex.vpn.engine.config.VpnLatencyConfig
@@ -77,11 +78,14 @@ internal class LibboxCommandRuntime(
         }
         commandServer = server
         invoke(server, "start")
+        // Connect the debug log subscriber before starting the profile so startup
+        // errors and native Go panics have a chance to reach logcat.
+        startStatsClient(loader)
 
         val overrideType = Class.forName("io.nekohasekai.libbox.OverrideOptions", true, loader)
         val overrides = overrideType.getDeclaredConstructor().newInstance()
         invoke(server, "startOrReloadService", config, overrides)
-        startStatsClient(loader)
+        statsClient?.let { client -> runCatching { invoke(client, "urlTest", VpnLatencyConfig.GROUP_TAG) } }
     }
 
     fun reload(config: String) {
@@ -91,6 +95,7 @@ internal class LibboxCommandRuntime(
         val overrideType = Class.forName("io.nekohasekai.libbox.OverrideOptions", true, loader)
         val overrides = overrideType.getDeclaredConstructor().newInstance()
         invoke(server, "startOrReloadService", config, overrides)
+        statsClient?.let { client -> runCatching { invoke(client, "urlTest", VpnLatencyConfig.GROUP_TAG) } }
     }
 
     fun hasTunInterface(): Boolean = androidPlatform.isTunEstablished()
@@ -137,6 +142,9 @@ internal class LibboxCommandRuntime(
                 ?.let { (it.get(null) as? Number)?.toInt() }
             val connectionsCommand = libboxType.fields.firstOrNull { it.name == "CommandConnections" }
                 ?.let { (it.get(null) as? Number)?.toInt() }
+            val logCommand = libboxType.fields.firstOrNull { it.name == "CommandLog" }
+                ?.let { (it.get(null) as? Number)?.toInt() }
+            val debugBuild = context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
             val options = optionsType.getDeclaredConstructor().newInstance()
             val addCommand = optionsType.methods.firstOrNull {
                 (it.name == "addCommand" || it.name == "AddCommand") && it.parameterCount == 1
@@ -144,6 +152,7 @@ internal class LibboxCommandRuntime(
             addCommand.invoke(options, command)
             groupCommand?.let { addCommand.invoke(options, it) }
             connectionsCommand?.let { addCommand.invoke(options, it) }
+            if (debugBuild) logCommand?.let { addCommand.invoke(options, it) }
             optionsType.methods.firstOrNull {
                 (it.name == "setStatusInterval" || it.name == "SetStatusInterval") && it.parameterCount == 1
             }?.invoke(options, 1_000_000_000L)
@@ -157,34 +166,49 @@ internal class LibboxCommandRuntime(
             }
             onTrafficBreakdown(LibboxTrafficBreakdown(0L, 0L, 0L, 0L))
             val handler = Proxy.newProxyInstance(loader, arrayOf(handlerType)) { proxy, method, args ->
-                when (method.name) {
-                    "toString" -> "TornexLibboxStatsHandler"
-                    "hashCode" -> System.identityHashCode(proxy)
-                    "equals" -> proxy === args?.firstOrNull()
-                    "writeStatus" -> {
-                        args?.firstOrNull()?.let { message ->
-                            val available = readBoolean(message, "trafficAvailable", "TrafficAvailable")
-                            onTraffic(
-                                LibboxTrafficStats(
-                                    available = available,
-                                    uploadBytesPerSecond = readLong(message, "uplink", "Uplink").coerceAtLeast(0L),
-                                    downloadBytesPerSecond = readLong(message, "downlink", "Downlink").coerceAtLeast(0L),
-                                    uploadTotalBytes = readLong(message, "uplinkTotal", "UplinkTotal").coerceAtLeast(0L),
-                                    downloadTotalBytes = readLong(message, "downlinkTotal", "DownlinkTotal").coerceAtLeast(0L)
+                try {
+                    when (method.name) {
+                        "toString" -> "TornexLibboxStatsHandler"
+                        "hashCode" -> System.identityHashCode(proxy)
+                        "equals" -> proxy === args?.firstOrNull()
+                        "writeStatus" -> {
+                            args?.firstOrNull()?.let { message ->
+                                val available = readBoolean(message, "trafficAvailable", "TrafficAvailable")
+                                onTraffic(
+                                    LibboxTrafficStats(
+                                        available = available,
+                                        uploadBytesPerSecond = readLong(message, "uplink", "Uplink").coerceAtLeast(0L),
+                                        downloadBytesPerSecond = readLong(message, "downlink", "Downlink").coerceAtLeast(0L),
+                                        uploadTotalBytes = readLong(message, "uplinkTotal", "UplinkTotal").coerceAtLeast(0L),
+                                        downloadTotalBytes = readLong(message, "downlinkTotal", "DownlinkTotal").coerceAtLeast(0L)
+                                    )
                                 )
-                            )
+                            }
+                            null
                         }
-                        null
+                        "writeGroups" -> {
+                            args?.firstOrNull()?.let { groups -> onLatency(readLatencyFromGroups(groups)) }
+                            null
+                        }
+                        "writeConnectionEvents" -> {
+                            args?.firstOrNull()?.let { events -> readConnectionEvents(events, connectionClosedEventType) }
+                            null
+                        }
+                        "writeLogs" -> {
+                            args?.firstOrNull()?.let { entries -> writeNativeLogs(entries) }
+                            null
+                        }
+                        "clearLogs", "setDefaultLogLevel", "connected" -> null
+                        "disconnected" -> {
+                            Log.w(TAG, "libbox command client disconnected")
+                            null
+                        }
+                        else -> null
                     }
-                    "writeGroups" -> {
-                        args?.firstOrNull()?.let { groups -> onLatency(readLatencyFromGroups(groups)) }
-                        null
-                    }
-                    "writeConnectionEvents" -> {
-                        args?.firstOrNull()?.let { events -> runCatching { readConnectionEvents(events, connectionClosedEventType) } }
-                        null
-                    }
-                    else -> null 
+                } catch (error: Throwable) {
+                    if (error is VirtualMachineError || error is ThreadDeath) throw error
+                    Log.e(TAG, "CommandClient callback failed: ${method.name}", error)
+                    defaultCallbackValue(method.returnType)
                 }
             }
             val constructor = clientType.constructors.firstOrNull { candidate ->
@@ -194,13 +218,43 @@ internal class LibboxCommandRuntime(
             } ?: throw IllegalStateException("libbox не экспортирует CommandClient(handler, options)")
             val client = constructor.newInstance(handler, options)
             invoke(client, "connect")
-            runCatching { invoke(client, "urlTest", VpnLatencyConfig.GROUP_TAG) }
             statsHandlerProxy = handler
             statsClient = client
+            if (debugBuild && logCommand != null) {
+                Log.i(TAG, "Native libbox CommandLog stream subscribed")
+            }
         }.onFailure {
             onTraffic(null)
             onTrafficBreakdown(null)
+            Log.w(TAG, "Unable to attach libbox command client", it)
         }
+    }
+
+    private fun writeNativeLogs(iterator: Any) {
+        runCatching {
+            val hasNext = LibboxReflection.findMethod(iterator, listOf("hasNext"), emptyArray(), ignoreCase = true)
+                ?: return
+            val next = LibboxReflection.findMethod(iterator, listOf("next"), emptyArray(), ignoreCase = true)
+                ?: return
+            var processed = 0
+            while (processed < MAX_NATIVE_LOG_BATCH) {
+                if (hasNext.invoke(iterator) as? Boolean != true) break
+                val entry = next.invoke(iterator)
+                processed++
+                if (entry == null) continue
+                val level = readLong(entry, "level", "Level").toInt()
+                val message = sanitizeNativeLog(readString(entry, "message", "Message"))
+                if (message.isNotBlank()) Log.i(TAG_NATIVE_LOG, "[$level] $message")
+            }
+        }.onFailure { Log.w(TAG, "Unable to forward libbox logs to logcat", it) }
+    }
+
+    private fun sanitizeNativeLog(message: String): String {
+        val urlCredentials = Regex("""(?i)([a-z][a-z0-9+.-]*://)[^/\s@]+@""")
+        val sensitiveValue = Regex("""(?i)("?(?:password|passwd|token|uuid|private[_-]?key|secret)"?\s*[:=]\s*"?)([^"\s,;}&\]]+)""")
+        return message.take(MAX_NATIVE_LOG_LENGTH)
+            .replace(urlCredentials) { match -> "${match.groupValues[1]}<redacted>@" }
+            .replace(sensitiveValue) { match -> "${match.groupValues[1]}<redacted>" }
     }
 
     private fun readConnectionEvents(events: Any, closedEventType: Int?) {
@@ -335,19 +389,57 @@ internal class LibboxCommandRuntime(
     }
 
     private fun commandHandler(): InvocationHandler = InvocationHandler { proxy, method, args ->
-        when (method.name) {
-            "toString" -> "TornexCommandServerHandler"
-            "hashCode" -> System.identityHashCode(proxy)
-            "equals" -> proxy === args?.firstOrNull()
-            "serviceStop" -> { onNativeStop(); null }
-            "serviceReload" -> { onNativeReload(); null }
-            "getSystemProxyStatus" -> newDisabledSystemProxyStatus(method.returnType.classLoader)
-            "setSystemProxyEnabled" -> throw UnsupportedOperationException("Изменение системного HTTP proxy не поддерживается")
-            "triggerNativeCrash" -> throw UnsupportedOperationException("Native crash trigger is disabled in production builds")
-            "writeDebugMessage" -> null
-            "connectSSHAgent" -> -1 
-            else -> throw UnsupportedOperationException("Неизвестный callback CommandServer: ${method.name}")
+        try {
+            when (method.name) {
+                "toString" -> "TornexCommandServerHandler"
+                "hashCode" -> System.identityHashCode(proxy)
+                "equals" -> proxy === args?.firstOrNull()
+                "serviceStop" -> {
+                    runCatching(onNativeStop).onFailure { Log.e(TAG, "libbox serviceStop callback failed", it) }
+                    null
+                }
+                "serviceReload" -> {
+                    runCatching(onNativeReload).onFailure { Log.e(TAG, "libbox serviceReload callback failed", it) }
+                    null
+                }
+                "getSystemProxyStatus" -> runCatching { newDisabledSystemProxyStatus(method.returnType.classLoader) }
+                    .onFailure { Log.e(TAG, "Unable to build disabled system proxy status", it) }
+                    .getOrNull()
+                "setSystemProxyEnabled" -> {
+                    Log.d(TAG, "System HTTP proxy toggle ignored; this Android client does not expose it")
+                    null
+                }
+                "triggerNativeCrash" -> {
+                    Log.w(TAG, "Ignored native crash trigger callback")
+                    null
+                }
+                "writeDebugMessage" -> {
+                    args?.firstOrNull()?.toString()?.let { Log.d(TAG, sanitizeNativeLog(it).take(2048)) }
+                    null
+                }
+                "connectSSHAgent" -> -1
+                else -> {
+                    Log.w(TAG, "Unknown CommandServer callback ${method.name}; returning a neutral value")
+                    defaultCallbackValue(method.returnType)
+                }
+            }
+        } catch (error: Throwable) {
+            if (error is VirtualMachineError || error is ThreadDeath) throw error
+            Log.e(TAG, "CommandServer callback failed: ${method.name}", error)
+            defaultCallbackValue(method.returnType)
         }
+    }
+
+    private fun defaultCallbackValue(returnType: Class<*>): Any? = when (returnType) {
+        java.lang.Boolean.TYPE -> false
+        java.lang.Byte.TYPE -> 0.toByte()
+        java.lang.Short.TYPE -> 0.toShort()
+        java.lang.Character.TYPE -> '\u0000'
+        java.lang.Integer.TYPE -> 0
+        java.lang.Long.TYPE -> 0L
+        java.lang.Float.TYPE -> 0f
+        java.lang.Double.TYPE -> 0.0
+        else -> null
     }
 
     private fun newDisabledSystemProxyStatus(loader: ClassLoader?): Any {
@@ -366,5 +458,11 @@ internal class LibboxCommandRuntime(
         java.lang.Integer.TYPE -> java.lang.Integer::class.java
         java.lang.Long.TYPE -> java.lang.Long::class.java
         else -> type
+    }
+    private companion object {
+        const val TAG = "TornexLibboxRuntime"
+        const val TAG_NATIVE_LOG = "TornexGoLog"
+        const val MAX_NATIVE_LOG_BATCH = 1_000
+        const val MAX_NATIVE_LOG_LENGTH = 4_096
     }
 }

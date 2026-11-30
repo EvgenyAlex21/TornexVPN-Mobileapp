@@ -14,6 +14,11 @@ import java.util.Base64
 object SingBoxConfigBuilder {
     private const val PROXY_TAG = "proxy"
     private const val DNS_TAG = "remote-dns"
+    // The bundled libbox build enables with_gvisor, which makes sing-box default to
+    // the mixed stack. Current device logs show a nil-pointer panic in Mixed.Start.
+    // Use the system stack on Android unless a custom profile explicitly requests
+    // the standalone gVisor stack.
+    private const val ANDROID_TUN_STACK = "system"
 
     fun build(profile: NodeProfile, settings: AppSettings = AppSettings()): String {
         if (profile.protocol.equals("WireGuard", ignoreCase = true)) {
@@ -140,6 +145,7 @@ object SingBoxConfigBuilder {
             .put("tag", "tun-in")
             .put("address", JSONArray().put(settings.tunIpv4Cidr).put(settings.tunIpv6Cidr))
             .put("mtu", settings.mtu)
+            .put("stack", ANDROID_TUN_STACK)
             .put("auto_route", true)
             .put("dns_mode", "hijack")
             .apply {
@@ -175,6 +181,14 @@ object SingBoxConfigBuilder {
             }
         }
         tunInbounds.forEach { inbound ->
+            // Omitted stack defaults to "mixed" in this with_gvisor libbox build.
+            // Mixed is the goroutine family reported by the phone crash log. Avoid
+            // that path by selecting system explicitly; preserve an explicit gVisor
+            // choice from a user-supplied JSON profile.
+            val configuredStack = inbound.optString("stack").trim().lowercase()
+            if (configuredStack.isBlank() || configuredStack == "mixed") {
+                inbound.put("stack", ANDROID_TUN_STACK)
+            }
             ensureDualStackTunAddresses(inbound)
             validateTunCidr(settings.tunIpv4Cidr, 4)
             validateTunCidr(settings.tunIpv6Cidr, 16)

@@ -91,6 +91,12 @@ class TornexVpnService : VpnService() {
                 return if (runtime != null || startInProgress.get()) START_STICKY else START_NOT_STICKY
             }
             ACTION_START -> {
+                // startForegroundService() must be paired with startForeground() before
+                // this branch can return, including duplicate/already-running requests.
+                if (!promoteForStartCommand(startId, "Подготовка VPN-туннеля…")) {
+                    intent.getStringExtra(EXTRA_CONFIG_FILE)?.let { VpnConfigFile.delete(this, it) }
+                    return START_NOT_STICKY
+                }
                 val suppliedConfigName = intent.getStringExtra(EXTRA_CONFIG_FILE)
                 if (runtime != null || startInProgress.get()) {
                     suppliedConfigName?.let { VpnConfigFile.delete(this, it) }
@@ -120,14 +126,13 @@ class TornexVpnService : VpnService() {
                     suppliedConfigName?.let { VpnConfigFile.delete(this, it) }
                     startInProgress.set(false)
                     reportFailure(IllegalStateException("Предыдущая попытка VPN ещё не завершена"))
+                    stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelfResult(startId)
                     return START_NOT_STICKY
                 }
                 activeAttemptId = attemptId
                 var configFileForCleanup: String? = suppliedConfigName
                 try {
-                    ensureNotificationChannel()
-                    promoteToForeground("Подготовка VPN-туннеля…")
                     val permissionGranted = prepare(this) == null
                     connectionLifecycle.onPermissionResult(attemptId, permissionGranted)
                     if (!permissionGranted) throw IllegalStateException("Системное разрешение VPN не предоставлено")
@@ -149,8 +154,13 @@ class TornexVpnService : VpnService() {
                 return START_STICKY
             }
             null -> {
+                // Android may recreate a sticky foreground service with a null intent.
+                // Enter foreground before reading encrypted state or doing any recovery work.
+                if (!promoteForStartCommand(startId, "Восстановление VPN после перезапуска…")) {
+                    return START_NOT_STICKY
+                }
                 if (restoreAfterProcessRestart(startId)) return START_STICKY
-                runCatching { ensureNotificationChannel(); promoteToForeground("Tornex VPN"); stopForeground(STOP_FOREGROUND_REMOVE) }
+                stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelfResult(startId)
                 return START_NOT_STICKY
             }
@@ -335,8 +345,6 @@ class TornexVpnService : VpnService() {
         if (!shouldResume || userRequestedStop) return false
 
         return runCatching {
-            ensureNotificationChannel()
-            promoteToForeground("Восстановление VPN после перезапуска…")
             check(prepare(this) == null) { "Разрешение VPN недоступно после перезапуска" }
             val config = loadReconnectConfigFromVault()
                 ?: throw IllegalStateException("Нет выбранного сервера в защищённом хранилище")
@@ -585,6 +593,26 @@ class TornexVpnService : VpnService() {
             .replace(Regex("[0-9a-fA-F]{8}-[0-9a-fA-F-]{27}"), "<id>")
             .replace(Regex("[A-Za-z0-9+/_=-]{32,}"), "<token>")
         return "Причина: ${root.javaClass.simpleName}" + if (text.isNotBlank()) " — $text" else ""
+    }
+
+    /**
+     * Satisfies the startForegroundService() deadline synchronously on the service
+     * main thread. This must run before ACTION_START / null-intent paths can return
+     * or perform potentially slow recovery work.
+     */
+    private fun promoteForStartCommand(startId: Int, initialText: String): Boolean {
+        return try {
+            ensureNotificationChannel()
+            val text = if (runtime != null || startInProgress.get()) notificationBaseText else initialText
+            promoteToForeground(text)
+            true
+        } catch (error: Exception) {
+            Log.e(TAG, "Could not promote VPN service to foreground (startId=$startId)", error)
+            reportFailure(error)
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            stopSelfResult(startId)
+            false
+        }
     }
 
     private fun promoteToForeground(text: String) {
