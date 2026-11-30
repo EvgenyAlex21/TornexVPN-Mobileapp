@@ -749,6 +749,24 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
         notifyUser("Скопировано конфигураций: ${snapshot.nodes.size}. Буфер содержит секретные ключи и пароли.")
     }
 
+    suspend fun refreshSubscriptionNow(subscription: SubscriptionProfile): Int {
+        require(vaultAvailable) { "Хранилище не открыто; обновление заблокировано" }
+        val currentSubscription = snapshot.subscriptions.firstOrNull { it.id == subscription.id }
+            ?: throw IllegalArgumentException("Подписка больше не существует")
+        val fetched = withContext(Dispatchers.IO) { SubscriptionFetcher.fetchWithMetadata(currentSubscription.url, snapshot.settings.allowInsecureSubscriptionCertificates) }
+        val parsed = withContext(Dispatchers.Default) { ProfileParser.parseText(fetched.body).distinctBy { it.rawConfig } }
+        val next = SubscriptionManager.mergeRefresh(
+            snapshot,
+            currentSubscription.id,
+            parsed,
+            usage = fetched.usage,
+            webPageUrl = fetched.webPageUrl
+        )
+        commitSnapshot(next)
+        if (next.settings.autoPingServers) startAllEndpointProbes()
+        return next.subscriptions.first { it.id == currentSubscription.id }.nodeIds.size
+    }
+
     fun refreshAllSubscriptions() {
         if (refreshingSubscriptionId != null) return
         val subscriptions = snapshot.subscriptions.toList()
@@ -803,24 +821,6 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
         }.onFailure {
             notifyUser("Не удалось открыть сканер QR. Используйте импорт по ссылке или из файла.")
         }
-    }
-
-    suspend fun refreshSubscriptionNow(subscription: SubscriptionProfile): Int {
-        require(vaultAvailable) { "Хранилище не открыто; обновление заблокировано" }
-        val currentSubscription = snapshot.subscriptions.firstOrNull { it.id == subscription.id }
-            ?: throw IllegalArgumentException("Подписка больше не существует")
-        val fetched = withContext(Dispatchers.IO) { SubscriptionFetcher.fetchWithMetadata(currentSubscription.url, snapshot.settings.allowInsecureSubscriptionCertificates) }
-        val parsed = withContext(Dispatchers.Default) { ProfileParser.parseText(fetched.body).distinctBy { it.rawConfig } }
-        val next = SubscriptionManager.mergeRefresh(
-            snapshot,
-            currentSubscription.id,
-            parsed,
-            usage = fetched.usage,
-            webPageUrl = fetched.webPageUrl
-        )
-        commitSnapshot(next)
-        if (next.settings.autoPingServers) startAllEndpointProbes()
-        return next.subscriptions.first { it.id == currentSubscription.id }.nodeIds.size
     }
 
     suspend fun deleteNodeNow(node: NodeProfile) {
