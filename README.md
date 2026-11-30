@@ -1,10 +1,12 @@
-# Tornex VPN — Android project (prototype 0.13.0)
+# Tornex VPN — Android project (prototype 0.15.0)
 
 Tornex is an original Android client project inspired by the common workflows of HAPP, v2rayTun and INCY: profile import, subscription management, server selection, routing settings and privacy-first local storage. It does not reuse their names, branding or proprietary assets.
 
 > **Important status notice:** this archive is an Android Studio source-project prototype, not a finished production VPN. It now contains source implementations for the libbox `CommandServer` lifecycle, Android `PlatformInterface` callbacks, TUN creation, socket protection, physical-network tracking and local DNS lookup. However, the actual libbox AAR has not been resolved or compiled in this environment and the adapter has not been exercised on an Android device. The project is **not yet verified to pass traffic or protect privacy**. The UI reports “TUN СОЗДАН” only after the native callback has established a TUN descriptor; this does not prove that the remote server handshake or end-to-end traffic works.
 
 ## Included now
+
+- The service lifecycle is guarded by a platform-independent state machine with per-attempt IDs. Runtime phases distinguish permission pending, startup, confirmed Android TUN creation, stopping and failure; stale callbacks cannot move a newer attempt. `TUN_READY` is not a claim that the remote VPN connection is authenticated or passing traffic.
 
 - Kotlin + Jetpack Compose application with a custom dark interface and four sections: Home, Servers, Routing and Settings.
 - Import of VLESS, VMess, Trojan, Shadowsocks, SOCKS5, Hysteria2, TUIC and AnyTLS share links, plus standard WireGuard `.conf` files (multiple peers, AllowedIPs, keepalive, preshared key and Reserved bytes).
@@ -24,7 +26,7 @@ Tornex is an original Android client project inspired by the common workflows of
 - Cloudflare, Google and Quad9 DNS-over-HTTPS presets for generated share-link and WireGuard configs where app DNS is used.
 - Imported sing-box JSON with a TUN inbound receives Tornex package and domain policies while retaining the user's existing route rules after generated rules.
 - Settings saved in AES-GCM vault schema v2 with backward read support for v1.
-- Gradle pins the upstream `1.14.6` JitPack tag for libbox. The upstream tag currently has a packaging-version discrepancy: its checked-in `build.gradle` sets `1.14.4` for the separately downloaded AAR. The archive documents this mismatch; verify the resolved artifact and checksum before any release.
+- Gradle pins `com.github.singbox-android:libbox:1.14.4`, matching the latest upstream GitHub Release and the checked-in `build.gradle` version as of 2026-11-29. The AAR itself still needs to be resolved, hashed and checked against its source before release.
 - Added reflected `LibboxRuntimeInitializer`, `LibboxConfigValidator` and `LibboxCommandRuntime`. The service creates a `CommandServer`, starts it and passes the selected sing-box JSON to `startOrReloadService`.
 - Added `AndroidLibboxPlatform`: Android `VpnService.Builder.establish()` TUN creation with addresses/routes/DNS/app filters, socket protection through `VpnService.protect()`, connection-owner lookup, interface enumeration, network change callbacks, physical underlying-network binding and asynchronous platform DNS lookups with cancellation.
 - Added Android notification delivery for libbox platform notifications when the user has granted Android notification permission; unsupported shell/bridge/neighbor-table capabilities fail explicitly.
@@ -33,12 +35,27 @@ Tornex is an original Android client project inspired by the common workflows of
 ## Not yet verified / not implemented
 
 - The Android bridge and runtime are **source implementations only** at this checkpoint. The AAR resolution, generated gomobile class names, JNI calls, `CommandServer` startup, TUN callback and packet flow still require a successful Gradle build and Android-device validation. Do not treat this source code as a proven working VPN.
-- The current internal connected-state flag means the native engine created a TUN file descriptor; the visible status is “TUN СОЗДАН”. It does not confirm successful authentication/handshake with the remote VPN server or verified Internet traffic.
+- The runtime state `TUN_READY` means that the native engine created a TUN file descriptor; the visible status is “TUN СОЗДАН”. It does not confirm successful authentication/handshake with the remote VPN server or verified Internet traffic.
 - Android neighbor-table monitoring is unsupported; shell, platform bridge, Tailscale and system HTTP proxy control are unavailable. Wi-Fi SSID/BSSID reporting is intentionally not requested because it requires additional privacy-sensitive permissions.
 - AmneziaWG, MTProto and other protocols not listed in the supported import parser are not included. Imported profile support does not by itself guarantee the selected upstream core build supports every transport combination.
 - QR camera scanner and QR code generation.
 - Kill Switch, verified IPv6/DNS leak prevention, operational auto-reconnect, Always-on testing, speed tests and real traffic counters.
 - Automatic subscription scheduler and server latency probing.
+
+## Iteration 0.15.0 — service lifecycle state machine
+
+- Wired the platform-independent `ConnectionStateMachine` into `TornexVpnService` with per-attempt IDs and guarded permission/start/TUN-ready/stop/failure transitions.
+- `TUN_READY` is emitted only after the platform runtime reports an established TUN descriptor. It is not a claim that the remote server authenticated or that traffic is flowing.
+- Duplicate starts and stale callbacks are rejected; failed attempts can be retried. The process-aware persisted state guard from 0.14.0 remains in place.
+- Standalone Kotlin smoke checks passed 16/16 combined assertions. Full Gradle/JUnit and Android/native execution remain unverified because Gradle/JitPack and Android SDK are unavailable here.
+
+## Iteration 0.14.0 — truthful tunnel status and process recovery
+
+- The service/UI state is now `TUN_READY`, not `CONNECTED`: it means the native callback created the Android TUN descriptor only. No remote handshake or packet-flow success is implied.
+- Active persisted states are associated with the process ID. If the application process died and restarted, stale `STARTING` / `TUN_READY` preferences are normalized to `DISCONNECTED` rather than showing a false active tunnel.
+- Orderly service teardown resets active state; the explanatory dialog now describes the source-level integration and current verification limits accurately.
+- Added six JVM tests for runtime-state normalization; the standalone smoke runner passed 7/7 checks.
+- Aligned the libbox coordinate to upstream release/build version 1.14.4; actual AAR retrieval and digest verification remain pending.
 
 ## Build
 
@@ -99,7 +116,7 @@ The app stores imported raw configurations and subscription URLs in the encrypte
 - `engine/config/RoutingPolicyCompiler.kt` — sing-box sniff/domain/package/LAN route-rule generation; config only, not active traffic routing.
 - `MainActivity.kt` — Compose UI, import flow, subscription refresh/removal, routing controls and view state.
 
-The project pins the upstream Android libbox tag `com.github.singbox-android:libbox:1.14.6` through JitPack; the large AAR is resolved during Gradle sync and is not copied into this source archive. **Upstream packaging caveat:** the 1.14.6 source tag and the checked-in AAR download version appear to differ; verify the fetched AAR's version, source correspondence and SHA-256 before release. The source now includes a reflected `PlatformInterface` and `CommandServer` runtime, but it has not been compiled against the resolved AAR or tested on Android hardware. See `ENGINE_INTEGRATION.md` and `THIRD_PARTY_NOTICES.md`.
+The project pins the current upstream Android libbox release `com.github.singbox-android:libbox:1.14.4` through JitPack; the large AAR is resolved during Gradle sync and is not copied into this source archive. **Dependency verification still required:** resolve the AAR, verify its source correspondence and record its SHA-256 before release. The source now includes a reflected `PlatformInterface` and `CommandServer` runtime, but it has not been compiled against the resolved AAR or tested on Android hardware. See `ENGINE_INTEGRATION.md` and `THIRD_PARTY_NOTICES.md`.
 
 ## Security boundaries
 
@@ -147,8 +164,8 @@ The Routing screen now lets the user choose all-app, include-selected or exclude
 
 ## Iteration 0.7.0 — VPN lifecycle groundwork
 
-The project now declares a protected Android `VpnService` entry point and includes a platform-independent connection state machine. Permission, startup, connected, stopping, disconnected and failure states are explicit; stale callbacks from previous attempts are ignored. The app cannot move to `CONNECTED` unless the native engine confirms startup. The Android service is deliberately fail-closed while libbox is not present: it refuses start requests and does not create an empty TUN interface. This is groundwork only, not a working VPN tunnel.
+At this earlier checkpoint the project declared the Android `VpnService` entry point and a platform-independent connection state machine. The later 0.12.0+ iterations added a source-level libbox platform adapter and `CommandServer` lifecycle. This historical checkpoint is not a description of the current service implementation.
 
-The 0.13.0 prototype still cannot be used to protect device traffic until the libbox bridge is built against the exact AAR and tested end-to-end on physical Android devices. Source paths exist for TUN creation, socket protection, DNS behavior and routing, but their operation remains unverified.
+The 0.15.0 prototype still cannot be used to protect device traffic until the libbox bridge is built against the resolved AAR and tested end-to-end on physical Android devices. Source paths exist for TUN creation, socket protection, DNS behavior and routing, but their operation remains unverified.
 
 See [`RELEASE_READINESS.md`](RELEASE_READINESS.md) for the weighted estimate, outstanding release gates and current blockers. The present weighted engineering estimate is documented in `RELEASE_READINESS.md`; it is not a guarantee or a test metric.

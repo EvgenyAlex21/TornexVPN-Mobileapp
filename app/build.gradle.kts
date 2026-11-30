@@ -52,7 +52,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
 
     // Native sing-box core. The JitPack artifact downloads its matching AAR from the pinned release.
-    implementation("com.github.singbox-android:libbox:1.14.6")
+    implementation("com.github.singbox-android:libbox:1.14.4")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")

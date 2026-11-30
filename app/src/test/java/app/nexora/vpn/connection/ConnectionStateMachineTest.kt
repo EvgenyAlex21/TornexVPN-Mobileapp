@@ -21,23 +21,23 @@ class ConnectionStateMachineTest {
         val id = machine.beginAttempt()!!
         assertTrue(machine.onPermissionResult(id, false))
         assertEquals(ConnectionPhase.FAILED, machine.status.phase)
-        assertFalse(machine.beginStop().let { it != null })
+        assertNull(machine.beginStop())
     }
 
-    @Test fun connectedRequiresNativeConfirmation() {
+    @Test fun tunReadyRequiresNativeConfirmation() {
         val machine = ConnectionStateMachine()
         val id = machine.beginAttempt()!!
         machine.onPermissionResult(id, true)
-        assertTrue(machine.onNativeStarted(id, false))
+        assertTrue(machine.onNativeTunReady(id, false))
         assertEquals(ConnectionPhase.FAILED, machine.status.phase)
     }
 
-    @Test fun nativeStartMovesToConnectedOnlyAfterConfirmation() {
+    @Test fun nativeTunMovesToReadyOnlyAfterConfirmation() {
         val machine = ConnectionStateMachine()
         val id = machine.beginAttempt()!!
         machine.onPermissionResult(id, true)
-        assertTrue(machine.onNativeStarted(id, true))
-        assertEquals(ConnectionPhase.CONNECTED, machine.status.phase)
+        assertTrue(machine.onNativeTunReady(id, true))
+        assertEquals(ConnectionPhase.TUN_READY, machine.status.phase)
     }
 
     @Test fun duplicateStartIsRejected() {
@@ -46,11 +46,21 @@ class ConnectionStateMachineTest {
         assertNull(machine.beginAttempt())
     }
 
+    @Test fun failedAttemptCanBeRetriedWithANewId() {
+        val machine = ConnectionStateMachine()
+        val firstId = machine.beginAttempt()!!
+        machine.onPermissionResult(firstId, false)
+        val retryId = machine.beginAttempt()!!
+        assertTrue(retryId > firstId)
+        assertEquals(ConnectionPhase.AWAITING_PERMISSION, machine.status.phase)
+        assertEquals(retryId, machine.status.attemptId)
+    }
+
     @Test fun staleCallbacksCannotChangeCurrentAttempt() {
         val machine = ConnectionStateMachine()
         val oldId = machine.beginAttempt()!!
         machine.onPermissionResult(oldId, false)
-        machine.resetAfterFailure()
+        assertTrue(machine.resetAfterFailure())
         val newId = machine.beginAttempt()!!
         assertFalse(machine.onPermissionResult(oldId, true))
         assertEquals(newId, machine.status.attemptId)
@@ -61,7 +71,7 @@ class ConnectionStateMachineTest {
         val machine = ConnectionStateMachine()
         val id = machine.beginAttempt()!!
         machine.onPermissionResult(id, true)
-        machine.onNativeStarted(id, true)
+        machine.onNativeTunReady(id, true)
         assertEquals(id, machine.beginStop())
         assertEquals(ConnectionPhase.STOPPING, machine.status.phase)
         assertTrue(machine.onNativeStopped(id))

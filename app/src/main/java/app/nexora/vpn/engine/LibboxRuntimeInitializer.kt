@@ -46,8 +46,8 @@ object LibboxRuntimeInitializer {
             setOptional(options, "setFixAndroidStack", true)
             setOptional(options, "setLogMaxLines", 300)
             setOptional(options, "setDebug", false)
-            setOptional(options, "setAppVersion", "13")
-            setOptional(options, "setAppMarketingVersion", "0.13.0")
+            setOptional(options, "setAppVersion", "14")
+            setOptional(options, "setAppMarketingVersion", "0.15.0")
             setOptional(options, "setOomKillerEnabled", false)
             setOptional(options, "setPowerReportEnabled", false)
 

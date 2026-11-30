@@ -1,15 +1,15 @@
 package app.tornex.vpn.connection
 
 /**
- * Platform-independent connection lifecycle gate.
- * CONNECTED can only be published after the native engine explicitly confirms startup.
- * Attempt IDs make late callbacks from an old start/stop operation harmless.
+ * Platform-independent gate for the Android VPN lifecycle.
+ * TUN_READY means only that Android supplied a TUN descriptor; it is not proof
+ * of remote authentication or successful packet forwarding.
  */
 enum class ConnectionPhase {
     DISCONNECTED,
     AWAITING_PERMISSION,
     STARTING,
-    CONNECTED,
+    TUN_READY,
     STOPPING,
     FAILED
 }
@@ -22,15 +22,19 @@ data class ConnectionStatus(
 
 class ConnectionStateMachine {
     private var nextAttemptId = 1L
+
     @Volatile
     private var current = ConnectionStatus(0L, ConnectionPhase.DISCONNECTED)
 
     val status: ConnectionStatus
         @Synchronized get() = current
 
+    /** Starts a new attempt only from an idle or explicitly reset failure state. */
     @Synchronized
     fun beginAttempt(): Long? {
-        if (current.phase !in setOf(ConnectionPhase.DISCONNECTED, ConnectionPhase.FAILED)) return null
+        if (current.phase != ConnectionPhase.DISCONNECTED && current.phase != ConnectionPhase.FAILED) {
+            return null
+        }
         val id = nextAttemptId++
         current = ConnectionStatus(id, ConnectionPhase.AWAITING_PERMISSION)
         return id
@@ -42,27 +46,29 @@ class ConnectionStateMachine {
         current = if (granted) {
             ConnectionStatus(attemptId, ConnectionPhase.STARTING)
         } else {
-            ConnectionStatus(attemptId, ConnectionPhase.FAILED, "Пользователь не предоставил разрешение VPN")
+            ConnectionStatus(attemptId, ConnectionPhase.FAILED, "Разрешение VPN не предоставлено")
         }
         return true
     }
 
-    /** The caller must pass true only from the native engine's successful start callback. */
+    /** Marks readiness only after the native/platform layer confirms a live TUN descriptor. */
     @Synchronized
-    fun onNativeStarted(attemptId: Long, nativeStartConfirmed: Boolean): Boolean {
+    fun onNativeTunReady(attemptId: Long, tunEstablished: Boolean): Boolean {
         if (!isCurrent(attemptId, ConnectionPhase.STARTING)) return false
-        current = if (nativeStartConfirmed) {
-            ConnectionStatus(attemptId, ConnectionPhase.CONNECTED)
+        current = if (tunEstablished) {
+            ConnectionStatus(attemptId, ConnectionPhase.TUN_READY)
         } else {
-            ConnectionStatus(attemptId, ConnectionPhase.FAILED, "Ядро не подтвердило запуск VPN-туннеля")
+            ConnectionStatus(attemptId, ConnectionPhase.FAILED, "Ядро не создало системный VPN-туннель")
         }
         return true
     }
 
     @Synchronized
     fun beginStop(): Long? {
-        if (current.phase !in setOf(ConnectionPhase.STARTING, ConnectionPhase.CONNECTED)) return null
-        current = current.copy(phase = ConnectionPhase.STOPPING, detail = null)
+        if (current.phase != ConnectionPhase.STARTING && current.phase != ConnectionPhase.TUN_READY) {
+            return null
+        }
+        current = ConnectionStatus(current.attemptId, ConnectionPhase.STOPPING)
         return current.attemptId
     }
 
@@ -74,11 +80,11 @@ class ConnectionStateMachine {
     }
 
     @Synchronized
-    fun onFailure(attemptId: Long, safeMessage: String): Boolean {
-        if (attemptId != current.attemptId || current.phase in setOf(ConnectionPhase.DISCONNECTED, ConnectionPhase.FAILED)) {
+    fun onFailure(attemptId: Long, message: String): Boolean {
+        if (current.attemptId != attemptId || current.phase == ConnectionPhase.DISCONNECTED || current.phase == ConnectionPhase.FAILED) {
             return false
         }
-        current = ConnectionStatus(attemptId, ConnectionPhase.FAILED, safeMessage.take(240))
+        current = ConnectionStatus(attemptId, ConnectionPhase.FAILED, message.take(240))
         return true
     }
 
@@ -89,6 +95,6 @@ class ConnectionStateMachine {
         return true
     }
 
-    private fun isCurrent(attemptId: Long, expected: ConnectionPhase): Boolean =
-        current.attemptId == attemptId && current.phase == expected
+    private fun isCurrent(attemptId: Long, phase: ConnectionPhase): Boolean =
+        current.attemptId == attemptId && current.phase == phase
 }

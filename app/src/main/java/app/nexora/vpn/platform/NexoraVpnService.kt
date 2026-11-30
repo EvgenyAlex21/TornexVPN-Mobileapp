@@ -7,10 +7,12 @@ import android.content.pm.ServiceInfo
 import android.net.VpnService
 import android.os.Build
 import android.os.IBinder
+import android.os.Process
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import app.tornex.vpn.R
+import app.tornex.vpn.connection.ConnectionStateMachine
 import app.tornex.vpn.engine.LibboxCommandRuntime
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -23,6 +25,8 @@ class TornexVpnService : VpnService() {
         Thread(runnable, "Tornex-VPN-Engine").apply { isDaemon = true }
     }
     private val startInProgress = AtomicBoolean(false)
+    private val connectionLifecycle = ConnectionStateMachine()
+    @Volatile private var activeAttemptId: Long? = null
     @Volatile private var runtime: LibboxCommandRuntime? = null
     @Volatile private var lastConfig: String? = null
 
@@ -37,19 +41,31 @@ class TornexVpnService : VpnService() {
             }
             ACTION_START -> {
                 if (runtime != null) {
-                    sendState(STATE_CONNECTED, "Системный TUN уже создан; соединение с сервером отдельно не подтверждено")
+                    sendState(STATE_TUN_READY, "Системный TUN уже создан; серверное соединение и передача трафика не подтверждены")
                     return START_NOT_STICKY
                 }
                 if (!startInProgress.compareAndSet(false, true)) return START_NOT_STICKY
+                val attemptId = connectionLifecycle.beginAttempt()
+                if (attemptId == null) {
+                    startInProgress.set(false)
+                    reportFailure(IllegalStateException("Предыдущая попытка VPN ещё не завершена"))
+                    stopSelfResult(startId)
+                    return START_NOT_STICKY
+                }
+                activeAttemptId = attemptId
                 try {
                     ensureNotificationChannel()
                     promoteToForeground("Подготовка VPN-туннеля…")
+                    val permissionGranted = prepare(this) == null
+                    connectionLifecycle.onPermissionResult(attemptId, permissionGranted)
+                    if (!permissionGranted) throw IllegalStateException("Системное разрешение VPN не предоставлено")
                     sendState(STATE_STARTING, "Запуск VPN-движка")
-                    if (prepare(this) != null) throw IllegalStateException("Системное разрешение VPN не предоставлено")
                     val configName = intent.getStringExtra(EXTRA_CONFIG_FILE)
                         ?: throw IllegalArgumentException("Временная конфигурация VPN отсутствует")
-                    worker.execute { startEngine(configName, startId) }
+                    worker.execute { startEngine(configName, startId, attemptId) }
                 } catch (error: Exception) {
+                    connectionLifecycle.onFailure(attemptId, safeUserError(error))
+                    activeAttemptId = null
                     startInProgress.set(false)
                     reportFailure(error)
                     stopForeground(STOP_FOREGROUND_REMOVE)
@@ -61,7 +77,7 @@ class TornexVpnService : VpnService() {
         return START_NOT_STICKY
     }
 
-    private fun startEngine(configName: String, startId: Int) {
+    private fun startEngine(configName: String, startId: Int, attemptId: Long) {
         try {
             check(runtime == null) { "VPN-сервис уже запущен" }
             val config = VpnConfigFile.consume(this, configName)
@@ -91,7 +107,10 @@ class TornexVpnService : VpnService() {
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(TUN_WAIT_SECONDS)
             while (System.nanoTime() < deadline) {
                 if (isTunEstablished()) {
-                    sendState(STATE_CONNECTED, "Системный TUN создан; авторизация на сервере и передача трафика ещё не подтверждены")
+                    check(connectionLifecycle.onNativeTunReady(attemptId, tunEstablished = true)) {
+                        "Устаревшая попытка запуска VPN была отменена"
+                    }
+                    sendState(STATE_TUN_READY, "Системный TUN создан; авторизация на сервере и передача трафика ещё не подтверждены")
                     updateNotification("Tornex: системный TUN создан")
                     startInProgress.set(false)
                     return
@@ -101,9 +120,11 @@ class TornexVpnService : VpnService() {
             throw IllegalStateException("Ядро не создало системный TUN-интерфейс за отведённое время")
         } catch (error: Exception) {
             Log.e(TAG, "VPN startup failed (${error.javaClass.simpleName})")
+            connectionLifecycle.onFailure(attemptId, safeUserError(error))
             stopEngine(STATE_FAILED, safeUserError(error), stopService = true)
         } catch (error: LinkageError) {
             Log.e(TAG, "Native libbox linkage failed (${error.javaClass.simpleName})")
+            connectionLifecycle.onFailure(attemptId, safeUserError(error))
             stopEngine(STATE_FAILED, safeUserError(error), stopService = true)
         } finally {
             startInProgress.set(false)
@@ -113,9 +134,15 @@ class TornexVpnService : VpnService() {
     private fun isTunEstablished(): Boolean = runtime?.hasTunInterface() == true
 
     private fun stopEngine(state: String, message: String, stopService: Boolean) {
+        val attemptId = activeAttemptId
+        val stopAttemptId = if (state == STATE_DISCONNECTED) connectionLifecycle.beginStop() else null
+        if (state == STATE_FAILED && attemptId != null) connectionLifecycle.onFailure(attemptId, message)
+
         val current = runtime
         runtime = null
         runCatching { current?.close() }.onFailure { Log.w(TAG, "Error while closing libbox (${it.javaClass.simpleName})") }
+        if (stopAttemptId != null) connectionLifecycle.onNativeStopped(stopAttemptId)
+        activeAttemptId = null
         lastConfig = null
         VpnConfigFile.delete(this, null)
         sendState(state, message)
@@ -174,7 +201,10 @@ class TornexVpnService : VpnService() {
 
     private fun sendState(state: String, message: String) {
         getSharedPreferences(PREFERENCES, MODE_PRIVATE).edit()
-            .putString(PREF_STATE, state).putString(PREF_MESSAGE, message).apply()
+            .putString(PREF_STATE, state)
+            .putString(PREF_MESSAGE, message.take(240))
+            .putInt(PREF_PID, Process.myPid())
+            .apply()
         sendBroadcast(Intent(ACTION_STATUS).setPackage(packageName).putExtra(EXTRA_STATE, state).putExtra(EXTRA_MESSAGE, message))
     }
 
@@ -184,8 +214,16 @@ class TornexVpnService : VpnService() {
     }
 
     override fun onDestroy() {
-        runCatching { runtime?.close() }
+        val activeRuntime = runtime
         runtime = null
+        if (activeRuntime != null) {
+            val stopAttemptId = connectionLifecycle.beginStop()
+            runCatching { activeRuntime.close() }
+            if (stopAttemptId != null) connectionLifecycle.onNativeStopped(stopAttemptId)
+            activeAttemptId = null
+            // Do not leave a persisted active state after an orderly service teardown.
+            sendState(STATE_DISCONNECTED, "VPN-служба остановлена Android")
+        }
         worker.shutdownNow()
         super.onDestroy()
     }
@@ -199,11 +237,14 @@ class TornexVpnService : VpnService() {
         const val EXTRA_MESSAGE = "message"
         const val STATE_DISCONNECTED = "DISCONNECTED"
         const val STATE_STARTING = "STARTING"
-        const val STATE_CONNECTED = "CONNECTED"
+        const val STATE_TUN_READY = VpnRuntimeStatus.TUN_READY
+        @Deprecated("TUN creation is not proof of remote connectivity; use STATE_TUN_READY")
+        const val STATE_CONNECTED = "CONNECTED" // Legacy state value, normalized on read.
         const val STATE_FAILED = "FAILED"
         const val PREFERENCES = "vpn_runtime_state"
         const val PREF_STATE = "state"
         const val PREF_MESSAGE = "message"
+        const val PREF_PID = "service_pid"
         private const val CHANNEL_ID = "Tornex_vpn_status"
         private const val NOTIFICATION_ID = 7301
         private const val TUN_WAIT_SECONDS = 12L
