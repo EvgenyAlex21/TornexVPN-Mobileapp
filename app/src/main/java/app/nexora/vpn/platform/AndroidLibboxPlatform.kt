@@ -17,6 +17,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import app.tornex.vpn.engine.IpLiteralParser
+import app.tornex.vpn.engine.LibboxReflection
 import java.lang.reflect.InvocationHandler
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
@@ -256,8 +257,7 @@ internal class AndroidLibboxPlatform(private val service: VpnService) {
         val packages = context.packageManager.getPackagesForUid(uid)?.toList().orEmpty()
         setBean(owner, "userName", packages.firstOrNull().orEmpty())
         val iteratorType = Class.forName("io.nekohasekai.libbox.StringIterator")
-        ownerClass.methods.firstOrNull { it.name == "setAndroidPackageNames" && it.parameterCount == 1 }
-            ?.invoke(owner, stringIteratorProxy(iteratorType, packages))
+        LibboxReflection.invokeOrNull(owner, listOf("setAndroidPackageNames"), stringIteratorProxy(iteratorType, packages))
         return owner
     }
 
@@ -273,10 +273,8 @@ internal class AndroidLibboxPlatform(private val service: VpnService) {
                 if (replacement != null) notifyNetwork(listener, replacement)
                 else runCatching {
                     service.setUnderlyingNetworks(null)
-                    listener.javaClass.methods.firstOrNull { it.name == "updateDefaultInterface" }
-                        ?.invoke(listener, "", -1, false, false)
-                    listener.javaClass.methods.firstOrNull { it.name == "updateNetworkPath" }
-                        ?.invoke(listener, "none")
+                    LibboxReflection.invokeOrNull(listener, listOf("updateDefaultInterface"), "", -1, false, false)
+                    LibboxReflection.invokeOrNull(listener, listOf("updateNetworkPath"), "none")
                 }.onFailure { Log.w(TAG, "Unable to deliver network-lost callback") }
             }
         }
@@ -303,10 +301,8 @@ internal class AndroidLibboxPlatform(private val service: VpnService) {
         val expensive = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) != true
         val index = runCatching { JavaNetworkInterface.getByName(iface)?.index ?: 0 }.getOrDefault(0)
         runCatching {
-            listener.javaClass.methods.firstOrNull { it.name == "updateDefaultInterface" }
-                ?.invoke(listener, iface, index, expensive, false)
-            listener.javaClass.methods.firstOrNull { it.name == "updateNetworkPath" }
-                ?.invoke(listener, networkPath(caps))
+            LibboxReflection.invokeOrNull(listener, listOf("updateDefaultInterface"), iface, index, expensive, false)
+            LibboxReflection.invokeOrNull(listener, listOf("updateNetworkPath"), networkPath(caps))
         }.onFailure { Log.w(TAG, "Unable to deliver default-network callback") }
     }
 
@@ -538,26 +534,14 @@ internal class AndroidLibboxPlatform(private val service: VpnService) {
         runCatching { call(it, "value", "getValue")?.toString().orEmpty() }.getOrDefault("")
     }.orEmpty()
 
-    private fun callWithArguments(target: Any, names: List<String>, vararg args: Any?): Any? {
-        val method = target.javaClass.methods.firstOrNull { candidate ->
-            candidate.name in names && candidate.parameterCount == args.size &&
-                candidate.parameterTypes.indices.all { index ->
-                    val argument = args[index]
-                    argument == null || boxed(candidate.parameterTypes[index]).isAssignableFrom(argument.javaClass)
-                }
-        } ?: throw IllegalStateException("В libbox отсутствует callback ${names.first()}")
-        return try {
-            method.invoke(target, *args)
-        } catch (error: java.lang.reflect.InvocationTargetException) {
-            throw IllegalStateException("Вызов libbox ${names.first()} завершился ошибкой", error.targetException)
-        }
-    }
+    private fun callWithArguments(target: Any, names: List<String>, vararg args: Any?): Any? =
+        LibboxReflection.invoke(target, names, *args)
 
     private fun call(target: Any, vararg names: String): Any? {
-        val method = target.javaClass.methods.firstOrNull { it.parameterCount == 0 && it.name in names }
-            ?: throw IllegalStateException("В TunOptions отсутствует ожидаемый метод ${names.first()}")
+        val method = LibboxReflection.findMethod(target, names.toList(), emptyArray())
+            ?: throw IllegalStateException("В libbox отсутствует ожидаемый метод ${names.first()}")
         return try { method.invoke(target) } catch (error: java.lang.reflect.InvocationTargetException) {
-            throw IllegalStateException("Не удалось прочитать параметры TUN", error.targetException)
+            throw IllegalStateException("Не удалось прочитать параметры libbox", error.targetException)
         }
     }
 
@@ -578,9 +562,7 @@ internal class AndroidLibboxPlatform(private val service: VpnService) {
             "mtu" -> listOf("setMTU", "setMtu")
             else -> listOf("set$capitalized")
         }
-        val method = target.javaClass.methods.firstOrNull { it.name in setters && it.parameterCount == 1 }
-            ?: throw IllegalStateException("В libbox отсутствует поле $property")
-        method.invoke(target, value)
+        LibboxReflection.invoke(target, setters, value)
     }
 
     private fun stringIteratorProxy(type: Class<*>, values: List<String>): Any = iteratorProxy(type, values)

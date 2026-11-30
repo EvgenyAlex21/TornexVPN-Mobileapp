@@ -43,7 +43,8 @@ object LibboxRuntimeInitializer {
             // Keep the command server on a private Unix-domain socket (port 0), never TCP.
             // Optional fields are applied only when exposed by the resolved gomobile binding.
             setOptional(options, "setCommandServerListenPort", 0)
-            setOptional(options, "setFixAndroidStack", true)
+            // Same rule as the official sing-box Android client: only Android 8.0/8.1 need the workaround.
+            setOptional(options, "setFixAndroidStack", android.os.Build.VERSION.SDK_INT in 26..27)
             setOptional(options, "setLogMaxLines", 300L)
             setOptional(options, "setDebug", false)
             val packageInfo = app.packageManager.getPackageInfo(app.packageName, 0)
@@ -79,7 +80,9 @@ object LibboxRuntimeInitializer {
     } catch (error: ClassNotFoundException) {
         throw IllegalStateException("Нативная библиотека libbox отсутствует в сборке", error)
     } catch (error: LinkageError) {
-        throw IllegalStateException("Не удалось загрузить нативный модуль libbox для этой архитектуры", error)
+        throw IllegalStateException(
+            "Не удалось загрузить libbox.so. ABI устройства: ${android.os.Build.SUPPORTED_ABIS.joinToString()}; сборка содержит arm64-v8a", error
+        )
     }
 
     private fun ensureDirectory(directory: File) {

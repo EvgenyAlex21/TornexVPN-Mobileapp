@@ -1,0 +1,387 @@
+package app.tornex.vpn
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Router
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.tornex.vpn.data.AppSnapshot
+import app.tornex.vpn.data.NodeProfile
+import app.tornex.vpn.platform.TornexVpnService
+
+private fun protocolColor(protocol: String): Color = when (protocol.uppercase()) {
+    "VLESS" -> Nx.Violet
+    "VMESS" -> Nx.Cyan
+    "TROJAN" -> Nx.Amber
+    "SHADOWSOCKS", "SS" -> Nx.Green
+    "WIREGUARD" -> Color(0xFFF472B6)
+    "HYSTERIA2", "HY2", "TUIC" -> Color(0xFFFB923C)
+    else -> Nx.Muted
+}
+
+@Composable
+private fun ProtocolBadge(protocol: String, size: Int = 44) {
+    val color = protocolColor(protocol)
+    Box(
+        Modifier.size(size.dp).clip(RoundedCornerShape(14.dp)).background(color.copy(alpha = 0.14f))
+            .border(1.dp, color.copy(alpha = 0.35f), RoundedCornerShape(14.dp)),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(protocol.take(3).uppercase(), color = color, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+internal fun HomeScreen(
+    snapshot: AppSnapshot,
+    onImport: () -> Unit,
+    onImportFile: () -> Unit,
+    onOpenServers: () -> Unit,
+    vpnStatus: String,
+    vpnMessage: String,
+    traffic: TrafficUiState,
+    probeSummary: String?,
+    latencyMs: Long?,
+    onConnect: () -> Unit,
+    onExportSelected: () -> Unit
+) {
+    val selected = snapshot.nodes.firstOrNull { it.id == snapshot.selectedNodeId } ?: snapshot.nodes.firstOrNull()
+    val connected = vpnStatus == TornexVpnService.STATE_TUN_READY
+    val starting = vpnStatus == TornexVpnService.STATE_STARTING
+    val failed = vpnStatus == TornexVpnService.STATE_FAILED
+    val accent = when {
+        connected -> Nx.Green
+        starting -> Nx.Amber
+        failed -> Nx.Red
+        else -> Nx.Violet
+    }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 130.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        item {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(34.dp).clip(RoundedCornerShape(11.dp)).background(Nx.Brand), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Default.Shield, null, tint = Color(0xFF0B0820), modifier = Modifier.size(20.dp))
+                }
+                Spacer(Modifier.width(10.dp))
+                Text("Tornex", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Nx.Text)
+                Spacer(Modifier.weight(1f))
+                NxPill(
+                    when { connected -> "ONLINE"; starting -> "WAIT"; failed -> "ERROR"; else -> "OFFLINE" },
+                    accent
+                )
+            }
+        }
+        item {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(top = 4.dp)) {
+                PowerButton(connected = connected, starting = starting, failed = failed, onClick = onConnect)
+                Text(
+                    when { connected -> "Подключено"; starting -> "Подключение…"; failed -> "Не удалось подключиться"; else -> "Не подключено" },
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Nx.Text
+                )
+                Text(
+                    when {
+                        connected -> "Системный туннель создан"
+                        starting -> "Запускаем ядро sing-box"
+                        failed -> "Нажмите кнопку, чтобы повторить"
+                        selected == null -> "Сначала добавьте сервер"
+                        else -> "Нажмите, чтобы подключиться"
+                    },
+                    fontSize = 13.sp,
+                    color = Nx.Muted,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
+        }
+        if (failed && vpnMessage.isNotBlank()) {
+            item {
+                NxCard(borderColor = Nx.Red.copy(alpha = 0.45f), container = Nx.Red.copy(alpha = 0.07f)) {
+                    Text("Что пошло не так", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Nx.Red)
+                    Text(vpnMessage, fontSize = 12.sp, color = Nx.Text, modifier = Modifier.padding(top = 6.dp))
+                }
+            }
+        }
+        item {
+            if (selected == null) {
+                EmptyServerCard(onImport = onImport, onImportFile = onImportFile)
+            } else {
+                NxCard(onClick = onOpenServers) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        ProtocolBadge(selected.protocol)
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(selected.name, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = Nx.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(selected.endpointLabel(), fontSize = 12.sp, color = Nx.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (connected && latencyMs != null) NxPill("$latencyMs мс", Nx.Green)
+                        Icon(Icons.Default.ChevronRight, null, tint = Nx.Muted)
+                    }
+                    val caption = if (connected && latencyMs == null) "Проверка задержки через VPN…" else probeSummary
+                    if (!caption.isNullOrBlank()) {
+                        Text(caption, fontSize = 11.sp, color = Nx.Muted, modifier = Modifier.padding(top = 10.dp), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+        item {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                TrafficTile("Загрузка", Icons.Default.ArrowDownward, Nx.Cyan, formatRateOrDash(traffic, connected, true), traffic.takeIf { connected && it.available }?.let { formatBytes(it.receivedBytes) }, Modifier.weight(1f))
+                TrafficTile("Отдача", Icons.Default.ArrowUpward, Nx.Violet, formatRateOrDash(traffic, connected, false), traffic.takeIf { connected && it.available }?.let { formatBytes(it.sentBytes) }, Modifier.weight(1f))
+            }
+        }
+        item {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                StatTile("Серверы", snapshot.nodes.size.toString(), Modifier.weight(1f))
+                StatTile("Подписки", snapshot.subscriptions.size.toString(), Modifier.weight(1f))
+                StatTile("Избранное", snapshot.nodes.count { it.favorite }.toString(), Modifier.weight(1f))
+            }
+        }
+        item {
+            NxGhostButton(
+                text = "Экспорт конфигурации sing-box",
+                onClick = onExportSelected,
+                enabled = selected != null,
+                icon = Icons.Default.Lock,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
+}
+
+private fun formatRateOrDash(traffic: TrafficUiState, connected: Boolean, down: Boolean): String =
+    if (!connected || !traffic.available) "—" else formatRate(if (down) traffic.receiveBytesPerSecond else traffic.sendBytesPerSecond)
+
+@Composable
+private fun TrafficTile(
+    title: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    color: Color,
+    rate: String,
+    total: String?,
+    modifier: Modifier
+) {
+    NxCard(modifier = modifier) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(26.dp).clip(CircleShape).background(color.copy(alpha = 0.15f)), contentAlignment = Alignment.Center) {
+                Icon(icon, null, tint = color, modifier = Modifier.size(15.dp))
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(title, fontSize = 12.sp, color = Nx.Muted)
+        }
+        Text(rate, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Nx.Text, modifier = Modifier.padding(top = 10.dp), maxLines = 1)
+        Text(if (total != null) "Всего $total" else "Нет данных", fontSize = 11.sp, color = Nx.Muted, modifier = Modifier.padding(top = 2.dp))
+    }
+}
+
+@Composable
+private fun StatTile(title: String, value: String, modifier: Modifier) {
+    NxCard(modifier = modifier, padding = 14) {
+        Text(value, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Nx.Text)
+        Text(title, fontSize = 11.sp, color = Nx.Muted)
+    }
+}
+
+@Composable
+private fun EmptyServerCard(onImport: () -> Unit, onImportFile: () -> Unit) {
+    NxCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)).background(Nx.Violet.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
+                Icon(Icons.Default.Router, null, tint = Nx.Violet)
+            }
+            Spacer(Modifier.width(12.dp))
+            Column {
+                Text("Серверов пока нет", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = Nx.Text)
+                Text("Ссылка, подписка или файл конфигурации", fontSize = 12.sp, color = Nx.Muted)
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        NxPrimaryButton("Добавить сервер или подписку", onImport, Modifier.fillMaxWidth(), icon = Icons.Default.Add)
+        Spacer(Modifier.height(8.dp))
+        NxGhostButton("Импорт из файла", onImportFile, Modifier.fillMaxWidth(), icon = Icons.Default.FolderOpen)
+    }
+}
+
+@Composable
+internal fun ServersScreen(
+    snapshot: AppSnapshot,
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onSelect: (NodeProfile) -> Unit,
+    onFavorite: (NodeProfile) -> Unit,
+    onDelete: (NodeProfile) -> Unit,
+    probingNodeId: String?,
+    probeResults: Map<String, String>,
+    onProbe: (NodeProfile) -> Unit,
+    onImport: () -> Unit,
+    onScanQr: () -> Unit,
+    onQr: (NodeProfile) -> Unit
+) {
+    val filtered = snapshot.nodes.filter {
+        it.name.contains(query, true) || it.host.contains(query, true) || it.protocol.contains(query, true)
+    }
+    val order = compareByDescending<NodeProfile> { it.favorite }.thenBy { it.name.lowercase() }
+    val byId = filtered.associateBy { it.id }
+    val sections = snapshot.subscriptions.mapNotNull { sub ->
+        val list = sub.nodeIds.mapNotNull { byId[it] }.sortedWith(order)
+        if (list.isEmpty()) null else sub to list
+    }
+    val knownSubscriptionIds = snapshot.subscriptions.map { it.id }.toSet()
+    val standalone = filtered.filter { it.subscriptionId == null || it.subscriptionId !in knownSubscriptionIds }.sortedWith(order)
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 130.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item {
+            NxScreenTitle("Серверы", "${snapshot.nodes.size} серверов · ${snapshot.subscriptions.size} подписок")
+        }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                NxPrimaryButton("Добавить", onImport, Modifier.weight(1f), icon = Icons.Default.Add)
+                NxGhostButton("QR", onScanQr, Modifier.weight(1f), icon = Icons.Default.QrCodeScanner)
+            }
+        }
+        item {
+            NxSearchField(query, onQueryChange, "Поиск по названию, адресу или протоколу", Icons.Default.Search)
+        }
+        if (filtered.isEmpty()) {
+            item {
+                Column(Modifier.fillMaxWidth().padding(top = 48.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Default.Router, null, tint = Nx.Muted, modifier = Modifier.size(44.dp))
+                    Text(if (snapshot.nodes.isEmpty()) "Серверов ещё нет" else "Ничего не найдено", fontWeight = FontWeight.SemiBold, color = Nx.Text)
+                    Text("VLESS, VMess, Trojan, Shadowsocks, Hysteria2, TUIC, AnyTLS, SOCKS и WireGuard .conf", color = Nx.Muted, fontSize = 12.sp)
+                }
+            }
+        }
+        sections.forEach { (subscription, nodes) ->
+            item(key = "sub-${subscription.id}") {
+                Column(Modifier.padding(top = 8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        NxSectionLabel(subscription.name, Modifier.weight(1f))
+                        Text("${nodes.size}", fontSize = 11.sp, color = Nx.Muted)
+                    }
+                    SubscriptionUsageDetails(subscription.usage, subscription.webPageUrl, compact = true)
+                }
+            }
+            items(nodes, key = { "n-${it.id}" }) { node ->
+                ServerRow(node, node.id == snapshot.selectedNodeId, { onSelect(node) }, { onFavorite(node) }, { onDelete(node) }, probingNodeId == node.id, probeResults[node.id], { onProbe(node) }, { onQr(node) })
+            }
+        }
+        if (standalone.isNotEmpty()) {
+            if (sections.isNotEmpty()) item(key = "standalone-title") { NxSectionLabel("Отдельные серверы", Modifier.padding(top = 8.dp)) }
+            items(standalone, key = { "n-${it.id}" }) { node ->
+                ServerRow(node, node.id == snapshot.selectedNodeId, { onSelect(node) }, { onFavorite(node) }, { onDelete(node) }, probingNodeId == node.id, probeResults[node.id], { onProbe(node) }, { onQr(node) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun ServerRow(
+    node: NodeProfile,
+    selected: Boolean,
+    onClick: () -> Unit,
+    onFavorite: () -> Unit,
+    onDelete: () -> Unit,
+    isProbing: Boolean,
+    probeSummary: String?,
+    onProbe: () -> Unit,
+    onQr: () -> Unit
+) {
+    var menu by remember { mutableStateOf(false) }
+    NxCard(
+        onClick = onClick,
+        borderColor = if (selected) Nx.Violet.copy(alpha = 0.75f) else Nx.Line,
+        container = if (selected) Nx.Violet.copy(alpha = 0.08f) else Nx.Surface,
+        padding = 12
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            ProtocolBadge(node.protocol, 42)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(node.name, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = Nx.Text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    if (selected) {
+                        Spacer(Modifier.width(6.dp))
+                        Icon(Icons.Default.CheckCircle, null, tint = Nx.Violet, modifier = Modifier.size(16.dp))
+                    }
+                }
+                Text(node.endpointLabel(), fontSize = 11.sp, color = Nx.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (isProbing || probeSummary != null) {
+                    Text(
+                        if (isProbing) "Проверяем DNS/TCP…" else probeSummary.orEmpty(),
+                        fontSize = 10.sp,
+                        color = if (probeSummary?.startsWith("Ошибка:") == true) Nx.Red else Nx.Muted,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                }
+            }
+            IconButton(onClick = onFavorite) {
+                Icon(if (node.favorite) Icons.Default.Star else Icons.Default.StarBorder, "Избранное", tint = if (node.favorite) Nx.Amber else Nx.Muted)
+            }
+            Box {
+                IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "Действия", tint = Nx.Muted) }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(text = { Text(if (isProbing) "Проверка…" else "Проверить узел") }, enabled = !isProbing, onClick = { menu = false; onProbe() })
+                    DropdownMenuItem(text = { Text("Показать QR") }, onClick = { menu = false; onQr() })
+                    DropdownMenuItem(text = { Text("Удалить", color = Nx.Red) }, onClick = { menu = false; onDelete() })
+                }
+            }
+        }
+    }
+}

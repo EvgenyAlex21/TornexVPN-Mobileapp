@@ -165,7 +165,7 @@ internal class LibboxCommandRuntime(
 
     private fun readLatencyFromGroups(iterator: Any): Long? {
         fun method(target: Any, vararg names: String): java.lang.reflect.Method? =
-            target.javaClass.methods.firstOrNull { it.parameterCount == 0 && names.any { name -> it.name.equals(name, true) } }
+            LibboxReflection.findMethod(target, names.toList(), emptyArray(), ignoreCase = true)
         val hasNext = method(iterator, "hasNext") ?: return null
         val next = method(iterator, "next") ?: return null
         while (runCatching { hasNext.invoke(iterator) as? Boolean ?: false }.getOrDefault(false)) {
@@ -188,16 +188,16 @@ internal class LibboxCommandRuntime(
     }
 
     private fun readString(target: Any, property: String, exported: String): String {
-        val getter = target.javaClass.methods.firstOrNull {
-            it.parameterCount == 0 && (it.name == "get${property.replaceFirstChar { c -> c.uppercase() }}" || it.name == "get$exported")
-        } ?: return ""
+        val getter = LibboxReflection.findMethod(
+            target, listOf("get${property.replaceFirstChar { c -> c.uppercase() }}", "get$exported"), emptyArray()
+        ) ?: return ""
         return getter.invoke(target)?.toString().orEmpty()
     }
 
     private fun readOptionalLong(target: Any, property: String, exported: String): Long? {
-        val getter = target.javaClass.methods.firstOrNull {
-            it.parameterCount == 0 && (it.name == "get${property.replaceFirstChar { c -> c.uppercase() }}" || it.name == "get$exported")
-        } ?: return null
+        val getter = LibboxReflection.findMethod(
+            target, listOf("get${property.replaceFirstChar { c -> c.uppercase() }}", "get$exported"), emptyArray()
+        ) ?: return null
         return (getter.invoke(target) as? Number)?.toLong()
     }
 
@@ -205,9 +205,9 @@ internal class LibboxCommandRuntime(
         readOptionalLong(target, property, exported) ?: 0L
 
     private fun readBoolean(target: Any, property: String, exported: String): Boolean {
-        val getter = target.javaClass.methods.firstOrNull {
-            it.parameterCount == 0 && (it.name == "is${property.replaceFirstChar { it.uppercase() }}" || it.name == "get${property.replaceFirstChar { it.uppercase() }}" || it.name == "get$exported")
-        } ?: return false
+        val cap = property.replaceFirstChar { it.uppercase() }
+        val getter = LibboxReflection.findMethod(target, listOf("is$cap", "get$cap", "get$exported"), emptyArray())
+            ?: return false
         return getter.invoke(target) as? Boolean ?: false
     }
 
@@ -235,20 +235,8 @@ internal class LibboxCommandRuntime(
         return result
     }
 
-    private fun invoke(target: Any, name: String, vararg args: Any?): Any? {
-        val method = target.javaClass.methods.firstOrNull { candidate ->
-            candidate.name.equals(name, ignoreCase = true) && candidate.parameterCount == args.size &&
-                candidate.parameterTypes.indices.all { index ->
-                    val arg = args[index]
-                    arg == null || boxed(candidate.parameterTypes[index]).isAssignableFrom(arg.javaClass)
-                }
-        } ?: throw IllegalStateException("В libbox отсутствует метод $name")
-        return try {
-            method.invoke(target, *args)
-        } catch (error: InvocationTargetException) {
-            throw IllegalStateException("Вызов libbox $name завершился ошибкой", error.targetException)
-        }
-    }
+    private fun invoke(target: Any, name: String, vararg args: Any?): Any? =
+        LibboxReflection.invoke(target, listOf(name), *args, ignoreCase = true)
 
     private fun boxed(type: Class<*>): Class<*> = when (type) {
         java.lang.Boolean.TYPE -> java.lang.Boolean::class.java

@@ -1,11 +1,10 @@
 <resources>
-    <style name="Theme.Tornex" parent="android:style/Theme.Material.Light.NoActionBar">
-        <item name="android:fontFamily">sans</item>
-        <item name="android:statusBarColor">#0A1020</item>
-        <item name="android:navigationBarColor">#0A1020</item>
+    <style name="Theme.Tornex" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">false</item>
-        <item name="android:windowActionModeOverlay">true</item>
-        <item name="android:colorAccent">#66E0C2</item>
-        <item name="android:windowBackground">#0A1020</item>
+        <item name="android:windowBackground">#07080D</item>
+        <item name="android:colorAccent">#8B7BFF</item>
     </style>
 </resources>

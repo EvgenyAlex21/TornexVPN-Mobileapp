@@ -152,6 +152,8 @@ class TornexVpnService : VpnService() {
             }
             null -> {
                 if (restoreAfterProcessRestart(startId)) return START_STICKY
+                // A sticky restart must still call startForeground in time, or Android kills the app.
+                runCatching { ensureNotificationChannel(); promoteToForeground("Tornex VPN"); stopForeground(STOP_FOREGROUND_REMOVE) }
                 stopSelfResult(startId)
                 return START_NOT_STICKY
             }
@@ -528,7 +530,7 @@ class TornexVpnService : VpnService() {
             "устройств достигнут", "лимит устройств", "максимальное количество устройств", "превышено количество устройств",
             "слишком много устройств", "лимит сеансов", "лимит сессий", "одновременных подключений"
         ).any { messages.contains(it, ignoreCase = true) }
-        return when {
+        val base = when {
             deviceLimit -> "Провайдер отклонил подключение: достигнут лимит одновременных устройств или сеансов. Отключите одно из устройств в кабинете провайдера либо обратитесь в его поддержку."
             error is ClassNotFoundException || error is LinkageError || name.contains("UnsatisfiedLink") || name.contains("NoClassDef") ->
                 "Не удалось загрузить libbox для этой сборки Android"
@@ -537,6 +539,17 @@ class TornexVpnService : VpnService() {
             error is UnsupportedOperationException -> "Конфигурация использует неподдерживаемую функцию Android"
             else -> "Не удалось запустить VPN. Проверьте конфигурацию и доступность сервера"
         }
+        return if (deviceLimit) base else "$base\n${technicalDetail(error)}"
+    }
+
+    /** Root cause for diagnostics, with URLs, UUIDs and long tokens removed so no secrets reach the UI. */
+    private fun technicalDetail(error: Throwable): String {
+        val root = generateSequence(error) { it.cause }.take(8).last()
+        val text = (root.message ?: "").take(200)
+            .replace(Regex("[A-Za-z][A-Za-z0-9+.-]*://\\S+"), "<url>")
+            .replace(Regex("[0-9a-fA-F]{8}-[0-9a-fA-F-]{27}"), "<id>")
+            .replace(Regex("[A-Za-z0-9+/_=-]{32,}"), "<token>")
+        return "Причина: ${root.javaClass.simpleName}" + if (text.isNotBlank()) " — $text" else ""
     }
 
     private fun promoteToForeground(text: String) {
@@ -589,7 +602,7 @@ class TornexVpnService : VpnService() {
         val preferences = getSharedPreferences(PREFERENCES, MODE_PRIVATE)
         preferences.edit()
             .putString(PREF_STATE, state)
-            .putString(PREF_MESSAGE, message.take(240))
+            .putString(PREF_MESSAGE, message.take(480))
             .putInt(PREF_PID, Process.myPid())
             .putBoolean(PREF_WAS_ACTIVE, state == STATE_STARTING || state == STATE_TUN_READY)
             .apply()
