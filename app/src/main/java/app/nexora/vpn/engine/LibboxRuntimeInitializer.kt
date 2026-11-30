@@ -40,10 +40,16 @@ object LibboxRuntimeInitializer {
             setRequired(options, "setBasePath", baseDir.absolutePath)
             setRequired(options, "setWorkingPath", workingDir.absolutePath)
             setRequired(options, "setTempPath", tempDir.absolutePath)
-            // These optional fields are present in current mobile SetupOptions bindings.
+            // Keep the command server on a private Unix-domain socket (port 0), never TCP.
+            // Optional fields are applied only when exposed by the resolved gomobile binding.
+            setOptional(options, "setCommandServerListenPort", 0)
             setOptional(options, "setFixAndroidStack", true)
             setOptional(options, "setLogMaxLines", 300)
+            setOptional(options, "setDebug", false)
+            setOptional(options, "setAppVersion", "13")
+            setOptional(options, "setAppMarketingVersion", "0.13.0")
             setOptional(options, "setOomKillerEnabled", false)
+            setOptional(options, "setPowerReportEnabled", false)
 
             val setup = libbox.methods.firstOrNull { method ->
                 (method.name == "setup" || method.name == "Setup") &&

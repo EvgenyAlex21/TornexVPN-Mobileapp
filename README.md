@@ -1,8 +1,8 @@
-# Tornex VPN — Android project (prototype 0.11.0)
+# Tornex VPN — Android project (prototype 0.13.0)
 
 Tornex is an original Android client project inspired by the common workflows of HAPP, v2rayTun and INCY: profile import, subscription management, server selection, routing settings and privacy-first local storage. It does not reuse their names, branding or proprietary assets.
 
-> **Important status notice:** this archive is an Android Studio source-project prototype, not a finished production VPN. The UI, configuration import, encrypted local vault, routing compiler and a pinned libbox Gradle dependency are present. The complete Android `PlatformInterface` bridge and real TUN lifecycle are **not** implemented yet. The Connect control remains fail-closed and does not display a false “Connected” state or claim to protect traffic.
+> **Important status notice:** this archive is an Android Studio source-project prototype, not a finished production VPN. It now contains source implementations for the libbox `CommandServer` lifecycle, Android `PlatformInterface` callbacks, TUN creation, socket protection, physical-network tracking and local DNS lookup. However, the actual libbox AAR has not been resolved or compiled in this environment and the adapter has not been exercised on an Android device. The project is **not yet verified to pass traffic or protect privacy**. The UI reports “TUN СОЗДАН” only after the native callback has established a TUN descriptor; this does not prove that the remote server handshake or end-to-end traffic works.
 
 ## Included now
 
@@ -25,15 +25,19 @@ Tornex is an original Android client project inspired by the common workflows of
 - Imported sing-box JSON with a TUN inbound receives Tornex package and domain policies while retaining the user's existing route rules after generated rules.
 - Settings saved in AES-GCM vault schema v2 with backward read support for v1.
 - Gradle pins the upstream `1.14.6` JitPack tag for libbox. The upstream tag currently has a packaging-version discrepancy: its checked-in `build.gradle` sets `1.14.4` for the separately downloaded AAR. The archive documents this mismatch; verify the resolved artifact and checksum before any release.
-- Added one-time `LibboxRuntimeInitializer` using app-private base/working/temp paths and `SetupOptions`; config export initializes libbox and calls native `CheckConfig` before exporting. This is native core setup/config validation only; it does not start a tunnel.
+- Added reflected `LibboxRuntimeInitializer`, `LibboxConfigValidator` and `LibboxCommandRuntime`. The service creates a `CommandServer`, starts it and passes the selected sing-box JSON to `startOrReloadService`.
+- Added `AndroidLibboxPlatform`: Android `VpnService.Builder.establish()` TUN creation with addresses/routes/DNS/app filters, socket protection through `VpnService.protect()`, connection-owner lookup, interface enumeration, network change callbacks, physical underlying-network binding and asynchronous platform DNS lookups with cancellation.
+- Added Android notification delivery for libbox platform notifications when the user has granted Android notification permission; unsupported shell/bridge/neighbor-table capabilities fail explicitly.
+- Libbox setup pins the command server to port 0 (private Unix-domain socket) rather than opening a TCP listener.
 
-## Not implemented yet
+## Not yet verified / not implemented
 
-- Real VPN tunnel / packet forwarding. The full Android libbox `PlatformInterface` adapter (TUN descriptor, socket protection, network monitor, DNS/platform callbacks and service lifecycle) must still be implemented and tested on physical Android devices. `CheckConfig` validates config shape but does not activate a tunnel.
-- AmneziaWG, MTProto and other protocols not listed in the supported import parser. WireGuard config conversion is available, but a working tunnel is not.
+- The Android bridge and runtime are **source implementations only** at this checkpoint. The AAR resolution, generated gomobile class names, JNI calls, `CommandServer` startup, TUN callback and packet flow still require a successful Gradle build and Android-device validation. Do not treat this source code as a proven working VPN.
+- The current internal connected-state flag means the native engine created a TUN file descriptor; the visible status is “TUN СОЗДАН”. It does not confirm successful authentication/handshake with the remote VPN server or verified Internet traffic.
+- Android neighbor-table monitoring is unsupported; shell, platform bridge, Tailscale and system HTTP proxy control are unavailable. Wi-Fi SSID/BSSID reporting is intentionally not requested because it requires additional privacy-sensitive permissions.
+- AmneziaWG, MTProto and other protocols not listed in the supported import parser are not included. Imported profile support does not by itself guarantee the selected upstream core build supports every transport combination.
 - QR camera scanner and QR code generation.
-- Applying per-app/domain/DNS rules to live device traffic; the compiler now writes Android TUN filters and sing-box route rules into generated/custom configs, but they do not affect device traffic until the TUN bridge is implemented.
-- Kill Switch, IPv6 leak control, operational auto-reconnect, Always-on integration, speed tests and real traffic counters.
+- Kill Switch, verified IPv6/DNS leak prevention, operational auto-reconnect, Always-on testing, speed tests and real traffic counters.
 - Automatic subscription scheduler and server latency probing.
 
 ## Build
@@ -85,25 +89,49 @@ The app stores imported raw configurations and subscription URLs in the encrypte
 - `subscription/SubscriptionManager.kt` — testable refresh, node matching, and safe removal transformations.
 - `diagnostics/EndpointProbe.kt` — DNS/TCP reachability probe with UDP-aware result semantics; it is not a VPN latency measurement.
 - `engine/VpnEngine.kt` — explicit engine boundary and fail-closed placeholder.
-- `engine/LibboxRuntimeInitializer.kt` — one-time reflected `Libbox.setup(SetupOptions)` using app-private directories.
+- `engine/LibboxRuntimeInitializer.kt` — one-time reflected `Libbox.setup(SetupOptions)` using app-private directories and a local Unix command socket.
 - `engine/LibboxConfigValidator.kt` — bounded wrapper for the generated libbox `CheckConfig` API; the actual AAR/native method must be verified by Android build/device testing.
+- `engine/IpLiteralParser.kt` — strict, no-DNS IPv4/IPv6 parser for route and interface addresses, including mapped IPv6 preservation.
+- `engine/LibboxCommandRuntime.kt` — reflected `CommandServer` creation, start/reload and shutdown lifecycle.
+- `platform/AndroidLibboxPlatform.kt` — gomobile `PlatformInterface` proxy: TUN, socket protection, interface/network monitoring, owner lookup, local resolver and notifications.
+- `platform/TornexVpnService.kt` — foreground VPN service, permission gate, config handoff and native lifecycle.
 - `engine/config/SingBoxConfigBuilder.kt` — share-link, WireGuard and custom sing-box JSON conversion; adds Android TUN package filters and merges routing preferences.
 - `engine/config/RoutingPolicyCompiler.kt` — sing-box sniff/domain/package/LAN route-rule generation; config only, not active traffic routing.
 - `MainActivity.kt` — Compose UI, import flow, subscription refresh/removal, routing controls and view state.
 
-The project pins the upstream Android libbox tag `com.github.singbox-android:libbox:1.14.6` through JitPack; the large AAR is resolved during Gradle sync and is not copied into this source archive. **Upstream packaging caveat:** the 1.14.6 release commit's checked-in `build.gradle` currently sets its internal project/download version to 1.14.4, even though the GitHub tag is 1.14.6. Resolve this mismatch and verify the fetched AAR checksum/source before release. `LibboxRuntimeInitializer` runs `Libbox.setup(SetupOptions)` reflectively in app-private storage; `LibboxConfigValidator` then invokes `CheckConfig`. Neither setup nor config validation starts a tunnel. The native Android `PlatformInterface` bridge (TUN, socket protection, network monitoring, notifications and deterministic shutdown) is still missing. See `ENGINE_INTEGRATION.md` and `THIRD_PARTY_NOTICES.md`.
+The project pins the upstream Android libbox tag `com.github.singbox-android:libbox:1.14.6` through JitPack; the large AAR is resolved during Gradle sync and is not copied into this source archive. **Upstream packaging caveat:** the 1.14.6 source tag and the checked-in AAR download version appear to differ; verify the fetched AAR's version, source correspondence and SHA-256 before release. The source now includes a reflected `PlatformInterface` and `CommandServer` runtime, but it has not been compiled against the resolved AAR or tested on Android hardware. See `ENGINE_INTEGRATION.md` and `THIRD_PARTY_NOTICES.md`.
 
 ## Security boundaries
 
 - The application does not send profiles to a Tornex-operated backend; no backend is included.
 - Subscription requests are made from the device directly to the HTTPS URL entered by the user.
 - The encrypted vault is local, with key material managed by Android Keystore.
-- The app currently does not implement a working VPN tunnel, so it does not protect device traffic. A Gradle dependency and config check are not a functional VPN. Do not rely on this prototype for privacy-critical use until the platform bridge, tunnel and leak tests are finished.
+- The code now attempts to start libbox and establish a TUN, but the AAR/runtime and traffic flow have not been verified. Do not rely on this prototype for privacy-critical use until a successful Android build, real connection, routing and leak tests are demonstrated.
 - No device-identity spoofing, HWID spoofing, multi-device limit evasion or hiding simultaneous sessions is included. The app must respect provider-side account and device limits.
 
 ## License and native engine
 
 The project source in this archive is an independent prototype. The pinned libbox AAR is fetched by Gradle from JitPack and is not bundled into the ZIP. The `singbox-android/libbox` repository declares GPL-3.0. Before distributing an APK/AAB, complete a license compatibility review, provide required notices and corresponding source/access obligations, and retain the exact AAR checksum/SBOM. See `THIRD_PARTY_NOTICES.md`.
+
+
+## Iteration 0.13.0 — strict IP parsing and Android platform adapter hardening
+
+- Added a strict numeric IPv4/IPv6 parser for route and DNS interface addresses. It does not resolve hostnames and now preserves IPv4-mapped IPv6 literals as 16-byte IPv6 addresses, including embedded dotted IPv4 tails.
+- Added parser regression cases for compressed/full IPv6, `::`, mapped IPv6, embedded IPv4 and malformed literals. Standalone Kotlin smoke checks passed 19/19 in this environment.
+- Removed a duplicate package-name validation call and changed unknown libbox interface-type fallback to `Other` rather than guessing enum numeric values.
+- Confirmed source dispatch coverage for all 26 `PlatformInterface` callback names and XML parsing. This is static/source validation only; the native AAR was not resolved, and the Android app was not compiled or run.
+- On Android 8–12, configurations containing excluded IP routes are rejected rather than silently dropping exclusions that the platform API cannot represent.
+
+## Iteration 0.12.0 — Android libbox platform bridge source
+
+- Added `AndroidLibboxPlatform`, a dynamic proxy for the libbox 1.14 `PlatformInterface` contract. It maps `OpenTun` to `VpnService.Builder`, configures addresses, routes, DNS, HTTP proxy and per-app allow/deny lists, and returns the TUN file descriptor.
+- Added socket protection with `VpnService.protect(fd)`, Android 10+ connection-owner UID lookup, physical interface enumeration and network-change callbacks (including `UpdateNetworkPath`). VPN networks are excluded from physical-uplink enumeration; the service binds the VPN to the actual underlying network and preserves its metered/unmetered state.
+- Implemented asynchronous local DNS lookups through the selected non-VPN Android `Network`, honoring `ip`, `ip4` and `ip6` requests and `ExchangeContext.OnCancel`. Raw DNS packet exchange is deliberately disabled.
+- Implemented libbox notification display/cancellation when notification permission is granted; optional notices are suppressed when denied. Unsupported shell/bridge/neighbor-table features return explicit errors rather than fake success.
+- Added `LibboxCommandRuntime` for `CommandServer` construction, start, config reload, service close and platform teardown. `SetupOptions.commandServerListenPort` is set to 0 so libbox uses its private Unix socket, not a TCP listener.
+- The Android `VpnService` now starts the real command server and waits for a TUN descriptor before displaying “TUN СОЗДАН”. This state confirms only TUN creation, not successful remote authentication or verified traffic.
+- Added `POST_NOTIFICATIONS` manifest permission and bumped version metadata to 0.12.0 / versionCode 12. Optional libbox notices are suppressed when permission is denied; the foreground-service notification remains separate.
+- **Not verified:** no Android SDK or resolved native AAR was available here, so Gradle compile, JNI class/method resolution, native CheckConfig, real TUN traffic, DNS leak, route behavior and physical-device lifecycle remain untested.
 
 ## Iteration 0.9.0 — encrypted portable backup
 
@@ -121,6 +149,6 @@ The Routing screen now lets the user choose all-app, include-selected or exclude
 
 The project now declares a protected Android `VpnService` entry point and includes a platform-independent connection state machine. Permission, startup, connected, stopping, disconnected and failure states are explicit; stale callbacks from previous attempts are ignored. The app cannot move to `CONNECTED` unless the native engine confirms startup. The Android service is deliberately fail-closed while libbox is not present: it refuses start requests and does not create an empty TUN interface. This is groundwork only, not a working VPN tunnel.
 
-The 0.11.0 prototype still cannot be used to protect device traffic. The libbox `PlatformInterface` bridge, Android TUN descriptor setup, socket protection, network monitoring, actual routing and physical-device validation are mandatory remaining work.
+The 0.13.0 prototype still cannot be used to protect device traffic until the libbox bridge is built against the exact AAR and tested end-to-end on physical Android devices. Source paths exist for TUN creation, socket protection, DNS behavior and routing, but their operation remains unverified.
 
-See [`RELEASE_READINESS.md`](RELEASE_READINESS.md) for the weighted estimate, outstanding release gates and current blockers. The present weighted engineering estimate is 51% complete for a first public release; it is not a guarantee or a test metric.
+See [`RELEASE_READINESS.md`](RELEASE_READINESS.md) for the weighted estimate, outstanding release gates and current blockers. The present weighted engineering estimate is documented in `RELEASE_READINESS.md`; it is not a guarantee or a test metric.

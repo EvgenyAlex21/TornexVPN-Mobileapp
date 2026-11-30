@@ -2,6 +2,9 @@ package app.tornex.vpn
 
 import android.content.Intent
 import android.content.Context
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
+import android.net.VpnService
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -10,6 +13,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -66,6 +70,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -98,6 +103,8 @@ import app.tornex.vpn.engine.config.SingBoxConfigBuilder
 import app.tornex.vpn.engine.config.RoutingPolicyCompiler
 import app.tornex.vpn.importer.SubscriptionFetcher
 import app.tornex.vpn.subscription.SubscriptionManager
+import app.tornex.vpn.platform.TornexVpnService
+import app.tornex.vpn.platform.VpnConfigFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -206,9 +213,94 @@ private fun TornexApp(store: EncryptedProfileStore, initialImportText: String?, 
     var nodePendingDelete by remember { mutableStateOf<NodeProfile?>(null) }
     var subscriptionPendingDelete by remember { mutableStateOf<SubscriptionProfile?>(null) }
     var launchableApps by remember { mutableStateOf(emptyList<LaunchableApp>()) }
+    var vpnStatus by remember {
+        mutableStateOf(context.getSharedPreferences(TornexVpnService.PREFERENCES, Context.MODE_PRIVATE)
+            .getString(TornexVpnService.PREF_STATE, TornexVpnService.STATE_DISCONNECTED) ?: TornexVpnService.STATE_DISCONNECTED)
+    }
+    var vpnMessage by remember {
+        mutableStateOf(context.getSharedPreferences(TornexVpnService.PREFERENCES, Context.MODE_PRIVATE)
+            .getString(TornexVpnService.PREF_MESSAGE, "") ?: "")
+    }
+    var pendingVpnConfigFile by remember { mutableStateOf<String?>(null) }
 
     fun notifyUser(text: String) {
         Toast.makeText(context, text, Toast.LENGTH_LONG).show()
+    }
+
+    fun startVpnService(configFileName: String) {
+        val serviceIntent = Intent(context, TornexVpnService::class.java)
+            .setAction(TornexVpnService.ACTION_START)
+            .putExtra(TornexVpnService.EXTRA_CONFIG_FILE, configFileName)
+        ContextCompat.startForegroundService(context, serviceIntent)
+        vpnStatus = TornexVpnService.STATE_STARTING
+        vpnMessage = "Подготовка VPN-туннеля"
+    }
+
+    val vpnPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val configFileName = pendingVpnConfigFile
+        pendingVpnConfigFile = null
+        if (result.resultCode == android.app.Activity.RESULT_OK && !configFileName.isNullOrBlank()) {
+            runCatching { startVpnService(configFileName) }
+                .onFailure {
+                    VpnConfigFile.delete(context, configFileName)
+                    notifyUser("Не удалось запустить VPN-сервис. Проверьте разрешение и сборку приложения.")
+                }
+        } else {
+            VpnConfigFile.delete(context, configFileName)
+            notifyUser("Разрешение VPN не предоставлено")
+        }
+    }
+
+    fun connectVpn() {
+        val selected = snapshot.nodes.firstOrNull { it.id == snapshot.selectedNodeId } ?: snapshot.nodes.firstOrNull()
+        if (selected == null) {
+            notifyUser("Сначала импортируйте и выберите VPN-сервер")
+            return
+        }
+        if (!vaultAvailable) {
+            notifyUser("Защищённое хранилище недоступно; подключение заблокировано")
+            return
+        }
+        runCatching {
+            val config = SingBoxConfigBuilder.build(selected, snapshot.settings)
+            VpnConfigFile.write(context, config)
+        }.onSuccess { fileName ->
+            val permissionIntent = VpnService.prepare(context)
+            if (permissionIntent != null) {
+                pendingVpnConfigFile = fileName
+                vpnPermissionLauncher.launch(permissionIntent)
+            } else {
+                runCatching { startVpnService(fileName) }
+                    .onFailure {
+                        VpnConfigFile.delete(context, fileName)
+                        notifyUser("Не удалось запустить VPN-сервис")
+                    }
+            }
+        }.onFailure { notifyUser("Не удалось подготовить VPN-конфигурацию: ${it.message}") }
+    }
+
+    fun disconnectVpn() {
+        runCatching {
+            context.startService(Intent(context, TornexVpnService::class.java).setAction(TornexVpnService.ACTION_STOP))
+        }.onFailure { notifyUser("Не удалось отправить команду отключения VPN") }
+    }
+
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(receivedContext: Context?, intent: Intent?) {
+                if (intent?.action != TornexVpnService.ACTION_STATUS) return
+                vpnStatus = intent.getStringExtra(TornexVpnService.EXTRA_STATE) ?: TornexVpnService.STATE_FAILED
+                vpnMessage = intent.getStringExtra(TornexVpnService.EXTRA_MESSAGE).orEmpty()
+            }
+        }
+        val filter = IntentFilter(TornexVpnService.ACTION_STATUS)
+        if (Build.VERSION.SDK_INT >= 33) {
+            context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            context.registerReceiver(receiver, filter)
+        }
+        onDispose { runCatching { context.unregisterReceiver(receiver) } }
     }
 
     fun startEndpointProbe(node: NodeProfile) {
@@ -431,7 +523,12 @@ private fun TornexApp(store: EncryptedProfileStore, initialImportText: String?, 
                             onImport = { showImportDialog = true },
                             onImportFile = { filePicker.launch(arrayOf("text/*", "application/json", "application/octet-stream")) },
                             onOpenServers = { activeTab = Tab.SERVERS },
-                            onConnect = { showEngineInfo = true },
+                            vpnStatus = vpnStatus,
+                            vpnMessage = vpnMessage,
+                            onConnect = {
+                                if (vpnStatus == TornexVpnService.STATE_CONNECTED || vpnStatus == TornexVpnService.STATE_STARTING) disconnectVpn()
+                                else connectVpn()
+                            },
                             onExportSelected = {
                                 val selected = snapshot.nodes.firstOrNull { it.id == snapshot.selectedNodeId } ?: snapshot.nodes.firstOrNull()
                                 if (selected == null) notifyUser("Сначала импортируйте сервер")
@@ -730,6 +827,8 @@ private fun HomeScreen(
     onImport: () -> Unit,
     onImportFile: () -> Unit,
     onOpenServers: () -> Unit,
+    vpnStatus: String,
+    vpnMessage: String,
     onConnect: () -> Unit,
     onExportSelected: () -> Unit
 ) {
@@ -754,10 +853,17 @@ private fun HomeScreen(
             ) {
                 Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                        Box(Modifier.size(9.dp).clip(CircleShape).background(Color(0xFFFFC46B)))
-                        Text("НЕ ПОДКЛЮЧЕНО", fontSize = 11.sp, letterSpacing = 1.4.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFFD18B))
+                        val connected = vpnStatus == TornexVpnService.STATE_CONNECTED
+                        val starting = vpnStatus == TornexVpnService.STATE_STARTING
+                        val failed = vpnStatus == TornexVpnService.STATE_FAILED
+                        Box(Modifier.size(9.dp).clip(CircleShape).background(if (connected) Color(0xFF66E0C2) else if (failed) Color(0xFFFF7B83) else Color(0xFFFFC46B)))
+                        Text(
+                            when { connected -> "TUN СОЗДАН"; starting -> "ПОДКЛЮЧЕНИЕ"; failed -> "ОШИБКА"; else -> "НЕ ПОДКЛЮЧЕНО" },
+                            fontSize = 11.sp, letterSpacing = 1.4.sp, fontWeight = FontWeight.Bold,
+                            color = if (connected) Color(0xFF66E0C2) else if (failed) Color(0xFFFF7B83) else Color(0xFFFFD18B)
+                        )
                         Spacer(Modifier.weight(1f))
-                        Text("ENGINE PENDING", fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(if (connected) "TUN ACTIVE" else "LIBBOX", fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Box(
                         modifier = Modifier.fillMaxWidth().height(132.dp),
@@ -770,13 +876,20 @@ private fun HomeScreen(
                         }
                     }
                     Text(
-                        "Туннель пока не активен",
+                        when (vpnStatus) {
+                            TornexVpnService.STATE_CONNECTED -> "Системный TUN-интерфейс создан"
+                            TornexVpnService.STATE_STARTING -> "Запускаем VPN-ядро…"
+                            TornexVpnService.STATE_FAILED -> "Не удалось подключиться"
+                            else -> "Туннель не активен"
+                        },
                         modifier = Modifier.fillMaxWidth(),
                         fontSize = 19.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        "Профили можно добавлять и хранить. Для передачи трафика потребуется подключить и проверить VPN-ядро.",
+                        vpnMessage.ifBlank {
+                            "После создания TUN это ещё не доказывает авторизацию на VPN-сервере или передачу трафика."
+                        },
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 13.sp
                     )
@@ -785,7 +898,7 @@ private fun HomeScreen(
                         modifier = Modifier.fillMaxWidth().height(52.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                     ) {
-                        Text("Проверить готовность подключения", fontWeight = FontWeight.Bold)
+                        Text(if (vpnStatus == TornexVpnService.STATE_CONNECTED || vpnStatus == TornexVpnService.STATE_STARTING) "Отключить VPN" else "Подключить VPN", fontWeight = FontWeight.Bold)
                     }
                 }
             }
