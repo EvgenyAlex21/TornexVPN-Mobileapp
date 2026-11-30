@@ -125,16 +125,18 @@ class SubscriptionRefreshWorker(
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val safeName = subscriptionName.replace(Regex("[\\r\\n\\t]+"), " ").take(96).ifBlank { "Подписка" }
-        val notification = NotificationCompat.Builder(context, NOTIFICATION_CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_stat_Tornex)
-            .setContentTitle("Подписка обновлена")
-            .setContentText("$safeName · серверов: $nodeCount")
-            .setStyle(NotificationCompat.BigTextStyle().bigText("$safeName успешно обновлена. Серверов: $nodeCount."))
-            .setContentIntent(openApp)
-            .setAutoCancel(true)
-            .setOnlyAlertOnce(true)
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-            .build()
+        val notificationBuilder = NotificationCompat.Builder(context, NOTIFICATION_CHANNEL_ID)
+        notificationBuilder.setSmallIcon(R.drawable.ic_stat_tornex)
+        notificationBuilder.setContentTitle("Подписка обновлена")
+        notificationBuilder.setContentText("$safeName · серверов: $nodeCount")
+        notificationBuilder.setStyle(
+            NotificationCompat.BigTextStyle().bigText("$safeName успешно обновлена. Серверов: $nodeCount.")
+        )
+        notificationBuilder.setContentIntent(openApp)
+        notificationBuilder.setAutoCancel(true)
+        notificationBuilder.setOnlyAlertOnce(true)
+        notificationBuilder.setPriority(NotificationCompat.PRIORITY_DEFAULT)
+        val notification = notificationBuilder.build()
         NotificationManagerCompat.from(context).notify(
             (subscriptionName.hashCode() and 0x7fffffff).coerceAtLeast(1),
             notification

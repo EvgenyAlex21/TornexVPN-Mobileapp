@@ -451,7 +451,7 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
             manager.requestAddTileService(
                 ComponentName(context, TornexQuickSettingsTileService::class.java),
                 "Tornex VPN",
-                Icon.createWithResource(context, R.drawable.ic_stat_Tornex),
+                Icon.createWithResource(context, R.drawable.ic_stat_tornex),
                 ContextCompat.getMainExecutor(context)
             ) { result ->
                 notifyUser("Android обработал запрос добавления плитки Tornex (код $result). Подтвердите действие в системном диалоге.")

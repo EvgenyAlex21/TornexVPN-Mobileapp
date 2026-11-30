@@ -17,7 +17,8 @@
 
     <application
         android:allowBackup="false"
-        android:icon="@drawable/ic_launcher"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:label="Tornex VPN"
         android:supportsRtl="true"
         android:theme="@style/Theme.Tornex"
@@ -73,7 +74,7 @@
         <service
             android:name=".platform.TornexQuickSettingsTileService"
             android:exported="true"
-            android:icon="@drawable/ic_launcher"
+            android:icon="@drawable/ic_stat_tornex"
             android:label="Tornex VPN"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
