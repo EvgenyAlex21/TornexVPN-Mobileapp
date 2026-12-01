@@ -97,7 +97,8 @@ object SnapshotDelta {
                     showOnHome = if (value.showOnHome != original.showOnHome) value.showOnHome else current.showOnHome,
                     keepExpanded = if (value.keepExpanded != original.keepExpanded) value.keepExpanded else current.keepExpanded,
                     customRefreshIntervalMinutes = if (value.customRefreshIntervalMinutes != original.customRefreshIntervalMinutes) value.customRefreshIntervalMinutes else current.customRefreshIntervalMinutes,
-                    supportUrl = if (value.supportUrl != original.supportUrl) value.supportUrl else current.supportUrl
+                    supportUrl = if (value.supportUrl != original.supportUrl) value.supportUrl else current.supportUrl,
+                    enabled = if (value.enabled != original.enabled) value.enabled else current.enabled
                 )
                 if (index >= 0) result[index] = merged else result += merged
             }
@@ -113,7 +114,6 @@ object SnapshotDelta {
         blockedDomains = if (edited.blockedDomains != base.blockedDomains) edited.blockedDomains else latest.blockedDomains,
         autoReconnect = if (edited.autoReconnect != base.autoReconnect) edited.autoReconnect else latest.autoReconnect,
         bypassLan = if (edited.bypassLan != base.bypassLan) edited.bypassLan else latest.bypassLan,
-        killSwitchRequested = if (edited.killSwitchRequested != base.killSwitchRequested) edited.killSwitchRequested else latest.killSwitchRequested,
         autoRefreshSubscriptions = if (edited.autoRefreshSubscriptions != base.autoRefreshSubscriptions) edited.autoRefreshSubscriptions else latest.autoRefreshSubscriptions,
         autoPingServers = if (edited.autoPingServers != base.autoPingServers) edited.autoPingServers else latest.autoPingServers,
         serverSortOrder = if (edited.serverSortOrder != base.serverSortOrder) edited.serverSortOrder else latest.serverSortOrder,

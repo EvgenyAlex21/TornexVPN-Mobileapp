@@ -176,4 +176,25 @@ class SnapshotDeltaTest {
         assertTrue(result.settings.autoPingServers)
     }
 
+
+    @Test
+    fun subscriptionEnabledToggleSurvivesConcurrentRefresh() {
+        val node = NodeProfile(
+            id = "node-1", name = "One", protocol = "VLESS", host = "one.example",
+            port = 443, rawConfig = "config", subscriptionId = "sub-1"
+        )
+        val subscription = SubscriptionProfile(
+            id = "sub-1", name = "Feed", url = "https://example.com/sub", nodeIds = listOf("node-1")
+        )
+        val base = AppSnapshot(nodes = listOf(node), subscriptions = listOf(subscription))
+        val edited = base.copy(subscriptions = listOf(subscription.copy(enabled = false)))
+        val latest = base.copy(subscriptions = listOf(subscription.copy(updatedAt = 1234L, usage = SubscriptionUsage(totalBytes = 1000L))))
+
+        val result = SnapshotDelta.rebase(base, edited, latest)
+
+        assertFalse(result.subscriptions.single().enabled)
+        assertEquals(1234L, result.subscriptions.single().updatedAt)
+        assertEquals(1000L, result.subscriptions.single().usage?.totalBytes)
+    }
+
 }

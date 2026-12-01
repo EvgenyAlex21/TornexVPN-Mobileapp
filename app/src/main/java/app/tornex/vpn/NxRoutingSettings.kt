@@ -465,8 +465,18 @@ internal fun SubscriptionUsageDetails(usage: SubscriptionUsage?, webPageUrl: Str
         } else if (!compact) {
             Text("Провайдер не передал данные лимита", color = Nx.Muted, fontSize = 11.sp)
         }
-        if (!webPageUrl.isNullOrBlank() && !compact) {
-            Text("Есть ссылка на страницу подписки", color = Nx.Muted, fontSize = 10.sp)
+        if (!webPageUrl.isNullOrBlank()) {
+            val sourceLabel = runCatching {
+                val uri = java.net.URI(webPageUrl)
+                (uri.host ?: webPageUrl) + (uri.rawPath?.takeIf { it.isNotBlank() } ?: "")
+            }.getOrDefault(webPageUrl).take(160)
+            Text(
+                if (compact) sourceLabel else "Страница подписки: $sourceLabel",
+                color = Nx.Muted,
+                fontSize = if (compact) 10.sp else 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

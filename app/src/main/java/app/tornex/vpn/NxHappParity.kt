@@ -5,6 +5,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
@@ -41,7 +44,10 @@ internal fun PingSettingsPage(
     var timeoutText by remember(settings.pingTimeoutSeconds) { mutableStateOf(settings.pingTimeoutSeconds.toString()) }
     var urlText by remember(settings.pingTestUrl) { mutableStateOf(settings.pingTestUrl) }
     var error by remember { mutableStateOf<String?>(null) }
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
+    Column(
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 136.dp)
+    ) {
         TextButton(onClick = onBack) { Text("‹ Назад", color = Nx.Violet) }
         NxScreenTitle("Пинг", "Способ измерения, тайм-аут и URL теста")
         NxCard {
@@ -94,10 +100,26 @@ internal fun PingSettingsPage(
             }, Modifier.fillMaxWidth())
         }
         NxCard {
-            Text("Сортировка результатов", color = Nx.Text, fontWeight = FontWeight.SemiBold)
-            NxSegmented(listOf("По времени", "По имени"), if (settings.pingResultSortOrder == "name") 1 else 0) {
-                onSettingsChange(settings.copy(pingResultSortOrder = if (it == 0) "time" else "name"))
+            Text("Сортировка списка серверов", color = Nx.Text, fontWeight = FontWeight.SemiBold)
+            val sortOrders = listOf("default", "none", "ping", "name")
+            val sortLabels = listOf("Избранные", "Без сортировки", "По задержке", "По имени")
+            NxSegmented(sortLabels, sortOrders.indexOf(settings.serverSortOrder).coerceAtLeast(0)) {
+                val order = sortOrders[it]
+                onSettingsChange(settings.copy(
+                    serverSortOrder = order,
+                    pingResultSortOrder = if (order == "name") "name" else "time"
+                ))
             }
+            Text("Этот параметр управляет тем же порядком, который используется на вкладке «Серверы».", color = Nx.Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
+        }
+        NxCard {
+            Text("Отображение задержки", color = Nx.Text, fontWeight = FontWeight.SemiBold)
+            val displayModes = listOf("numeric", "scale", "both", "dots")
+            val displayLabels = listOf("Число", "Шкала", "Число + шкала", "Точки")
+            NxSegmented(displayLabels, displayModes.indexOf(settings.pingDisplayMode).coerceAtLeast(0)) {
+                onSettingsChange(settings.copy(pingDisplayMode = displayModes[it]))
+            }
+            Text("Влияет на индикатор задержки в карточках серверов. Само значение Ping не меняется.", color = Nx.Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
         }
         NxCard {
             Text("Проверка через активный VPN", color = Nx.Text, fontWeight = FontWeight.SemiBold)
@@ -111,7 +133,6 @@ internal fun PingSettingsPage(
             if (!vpnConnected) Text("Сначала подключите Tornex.", color = Nx.Amber, fontSize = 11.sp, modifier = Modifier.padding(top = 5.dp))
             testResult?.let { Text(it, color = if (it.startsWith("Ошибка")) Nx.Red else Nx.Green, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp)) }
         }
-        Spacer(Modifier.padding(bottom = 100.dp))
     }
 }
 
@@ -122,7 +143,10 @@ internal fun StatisticsPage(
     traffic: TrafficUiState,
     onBack: () -> Unit
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
+    Column(
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 136.dp)
+    ) {
         TextButton(onClick = onBack) { Text("‹ Назад", color = Nx.Violet) }
         NxScreenTitle("Статистика", "Текущая сессия VPN")
         NxCard {
@@ -165,7 +189,6 @@ internal fun StatisticsPage(
                 Text("Общие счётчики берутся из libbox. Раздельные Proxy/Direct требуют потока connection events от ядра; если установленная сборка libbox не предоставляет эти события, Tornex не подставляет расчётные значения.", color = Nx.Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 5.dp))
             }
         }
-        Spacer(Modifier.padding(bottom = 100.dp))
     }
 }
 

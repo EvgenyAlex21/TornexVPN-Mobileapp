@@ -1,5 +1,7 @@
 package app.tornex.vpn
 
+import android.content.res.Configuration
+import android.view.HapticFeedbackConstants
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -37,6 +39,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,9 +50,22 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+
+@Composable
+private fun rememberNxHapticClick(): () -> Unit {
+    val view = LocalView.current
+    val enabled = LocalNxHapticsEnabled.current
+    return remember(view, enabled) {
+        { if (enabled) view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP) }
+    }
+}
 
 @Composable
 internal fun NxBackground(accent: Color, modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
@@ -77,13 +93,14 @@ internal fun NxCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val shape = RoundedCornerShape(22.dp)
+    val hapticClick = rememberNxHapticClick()
     Column(
         modifier = modifier
             .fillMaxWidth()
             .clip(shape)
             .background(container)
             .border(1.dp, borderColor, shape)
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .then(onClick?.let { action -> Modifier.clickable { hapticClick(); action() } } ?: Modifier)
             .padding(padding.dp),
         content = content
     )
@@ -130,12 +147,13 @@ internal fun NxPrimaryButton(
     enabled: Boolean = true
 ) {
     val shape = RoundedCornerShape(16.dp)
+    val hapticClick = rememberNxHapticClick()
     Row(
         modifier = modifier
             .height(50.dp)
             .clip(shape)
             .background(if (enabled) Nx.Brand else Brush.linearGradient(listOf(Nx.SurfaceHigh, Nx.SurfaceHigh)))
-            .clickable(enabled = enabled, onClick = onClick)
+            .clickable(enabled = enabled) { hapticClick(); onClick() }
             .padding(horizontal = 18.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center
@@ -158,13 +176,14 @@ internal fun NxGhostButton(
     color: Color = Nx.Text
 ) {
     val shape = RoundedCornerShape(16.dp)
+    val hapticClick = rememberNxHapticClick()
     Row(
         modifier = modifier
             .height(48.dp)
             .clip(shape)
             .border(1.dp, Nx.Line, shape)
             .background(Nx.Surface)
-            .clickable(enabled = enabled, onClick = onClick)
+            .clickable(enabled = enabled) { hapticClick(); onClick() }
             .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center
@@ -186,6 +205,7 @@ internal fun NxSwitchRow(
     onChange: (Boolean) -> Unit,
     enabled: Boolean = true
 ) {
+    val hapticClick = rememberNxHapticClick()
     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).padding(end = 12.dp)) {
             Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Nx.Text)
@@ -193,7 +213,7 @@ internal fun NxSwitchRow(
         }
         Switch(
             checked = checked,
-            onCheckedChange = onChange,
+            onCheckedChange = { checked -> hapticClick(); onChange(checked) },
             enabled = enabled,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = Color.White,
@@ -208,30 +228,49 @@ internal fun NxSwitchRow(
 
 @Composable
 internal fun NxSegmented(options: List<String>, selectedIndex: Int, onSelect: (Int) -> Unit) {
+    if (options.isEmpty()) return
+    val hapticClick = rememberNxHapticClick()
     val shape = RoundedCornerShape(16.dp)
-    Row(
+    val indexedOptions = options.withIndex().toList()
+    // Four-way selectors (DNS family, ping method, etc.) are displayed as a
+    // balanced 2x2 grid. This prevents labels from being clipped or pushed
+    // outside the control on narrow phones and large accessibility fonts.
+    val rows = if (indexedOptions.size >= 4) indexedOptions.chunked(2) else listOf(indexedOptions)
+    Column(
         Modifier.fillMaxWidth().clip(shape).background(Nx.Bg).border(1.dp, Nx.Line, shape).padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        options.forEachIndexed { index, label ->
-            val selected = index == selectedIndex
-            Box(
-                Modifier
-                    .weight(1f)
-                    .height(40.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(if (selected) Nx.SurfaceHigh else Color.Transparent)
-                    .then(if (selected) Modifier.border(1.dp, Nx.Violet.copy(alpha = 0.5f), RoundedCornerShape(12.dp)) else Modifier)
-                    .clickable { onSelect(index) },
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    label,
-                    fontSize = 12.sp,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                    color = if (selected) Nx.Text else Nx.Muted,
-                    maxLines = 1
-                )
+        rows.forEach { rowItems ->
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+                rowItems.forEach { (index, label) ->
+                    val selected = index == selectedIndex
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .height(when {
+                                indexedOptions.size >= 4 -> 48.dp
+                                indexedOptions.size == 3 -> 48.dp
+                                else -> 40.dp
+                            })
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (selected) Nx.SurfaceHigh else Color.Transparent)
+                            .then(if (selected) Modifier.border(1.dp, Nx.Violet.copy(alpha = 0.5f), RoundedCornerShape(12.dp)) else Modifier)
+                            .clickable { hapticClick(); onSelect(index) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            label,
+                            fontSize = if (indexedOptions.size >= 3) 11.sp else 12.sp,
+                            lineHeight = 13.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (selected) Nx.Text else Nx.Muted,
+                            maxLines = if (indexedOptions.size >= 3) 2 else 1,
+                            softWrap = indexedOptions.size >= 3,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+                if (rowItems.size == 1) Spacer(Modifier.weight(1f))
             }
         }
     }
@@ -379,6 +418,67 @@ internal fun NxBottomNav(items: List<NxNavItem>, selected: Int, onSelect: (Int) 
                         maxLines = 1
                     )
                 }
+            }
+        }
+    }
+}
+
+
+/** Bottom space reserved for the floating bottom navigation in portrait mode. */
+@Composable
+internal fun nxScreenBottomPadding(): Dp {
+    val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    return if (landscape) 24.dp else 112.dp
+}
+
+/** Compact vertical navigation rail used when the device is in landscape orientation. */
+@Composable
+internal fun NxSideNav(
+    items: List<NxNavItem>,
+    selected: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val shape = RoundedCornerShape(24.dp)
+    val hapticClick = rememberNxHapticClick()
+    Column(
+        modifier = modifier
+            .width(82.dp)
+            .navigationBarsPadding()
+            .padding(start = 8.dp, top = 8.dp, bottom = 8.dp)
+            .clip(shape)
+            .background(Color(0xF2141622))
+            .border(1.dp, Nx.Line, shape)
+            .padding(5.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterVertically)
+    ) {
+        items.forEachIndexed { index, item ->
+            val active = index == selected
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(if (active) Nx.Violet.copy(alpha = 0.18f) else Color.Transparent)
+                    .clickable { hapticClick(); onSelect(index) }
+                    .padding(horizontal = 3.dp, vertical = 10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Icon(
+                    item.icon,
+                    contentDescription = item.label,
+                    tint = if (active) Nx.Violet else Nx.Muted,
+                    modifier = Modifier.size(21.dp)
+                )
+                Text(
+                    item.label,
+                    fontSize = 9.sp,
+                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                    color = if (active) Nx.Text else Nx.Muted,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2
+                )
             }
         }
     }

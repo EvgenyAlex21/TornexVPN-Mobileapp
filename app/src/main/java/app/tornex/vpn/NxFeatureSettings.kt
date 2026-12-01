@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -315,7 +316,7 @@ internal fun TrafficSettingsPage(settings: AppSettings, onSettingsChange: (AppSe
             Text("Максимум соединений", color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp, bottom = 4.dp))
             OutlinedTextField(muxCountText, { muxCountText = it.filter(Char::isDigit).take(2); muxError = null }, Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), colors = nxFieldColors(), singleLine = true)
             muxError?.let { Text(it, color = Nx.Red, fontSize = 12.sp) }
-            NxPrimaryButton("Сохранить параметры мультиплексирования", {
+            NxPrimaryButton("Сохранить параметры", {
                 val value = muxCountText.toIntOrNull()
                 if (value == null || value !in 1..32) muxError = "Введите число от 1 до 32"
                 else onSettingsChange(settings.copy(multiplexMaxConnections = value))
@@ -459,8 +460,26 @@ internal fun TrafficSettingsPage(settings: AppSettings, onSettingsChange: (AppSe
 }
 
 @Composable
-internal fun AppPreferencesPage(settings: AppSettings, onSettingsChange: (AppSettings) -> Unit, onRequestQuickSettingsTile: () -> Unit, onOpenAppDetails: () -> Unit, onOpenVpnSettings: () -> Unit, onRequestBatteryExemption: () -> Unit, batteryOptimizationIgnored: Boolean, onBack: () -> Unit) {
-    var fontScalePreview by remember(settings.uiFontScale) { mutableStateOf(settings.uiFontScale) }
+internal fun AppPreferencesPage(
+    settings: AppSettings,
+    onSettingsChange: (AppSettings) -> Unit,
+    onRequestQuickSettingsTile: () -> Unit,
+    onOpenAppDetails: () -> Unit,
+    onOpenVpnSettings: () -> Unit,
+    onRequestBatteryExemption: () -> Unit,
+    batteryOptimizationIgnored: Boolean,
+    onBack: () -> Unit
+) {
+    var showLogLevelDialog by remember { mutableStateOf(false) }
+    var showThemeDialog by remember { mutableStateOf(false) }
+    val themeLabel = when (settings.themeMode) {
+        "system" -> "Системная"
+        "light" -> "Светлая"
+        "green" -> "Зелёная"
+        "dendi" -> "Dendi"
+        "amoled" -> "AMOLED"
+        else -> "Тёмная"
+    }
     FeaturePage("Настройки приложения", "Поведение Tornex и отображение", onBack) {
         NxCard {
             NxSwitchRow("Автоподключение при запуске", "Подключиться к выбранному профилю после открытия Tornex. Это не гарантирует автозапуск после перезагрузки телефона.", settings.autoConnectOnLaunch, { onSettingsChange(settings.copy(autoConnectOnLaunch = it)) })
@@ -470,22 +489,16 @@ internal fun AppPreferencesPage(settings: AppSettings, onSettingsChange: (AppSet
             NxSwitchRow("Фильтрация профилей по типу сети", "Профили с метками WIFI показываются в Wi‑Fi; LTE/MOBILE — в мобильной сети. Профили без метки остаются видимыми.", settings.filterProfilesByNetwork, { onSettingsChange(settings.copy(filterProfilesByNetwork = it)) })
             NxSwitchRow("Подтверждать удаление", "Запрашивать подтверждение перед удалением конфигурации или подписки.", settings.confirmDelete, { onSettingsChange(settings.copy(confirmDelete = it)) })
         }
-        NxCard {
-            Text("Уровень логирования ядра", color = Nx.Text, fontWeight = FontWeight.SemiBold)
-            Text("Более подробные журналы могут содержать технические сведения о доменах и соединениях. Для обычной работы рекомендуется Warning.", color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 3.dp, bottom = 10.dp))
-            val levels = listOf("trace", "debug", "info", "warn", "error", "fatal", "panic")
-            val labels = listOf("Trace", "Debug", "Info", "Warn", "Error", "Fatal", "Panic")
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                levels.forEachIndexed { index, level ->
-                    NxCard(onClick = { onSettingsChange(settings.copy(logLevel = level)) }, padding = 10,
-                        borderColor = if (settings.logLevel == level) Nx.Violet else Nx.Line) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(labels[index], color = Nx.Text, modifier = Modifier.weight(1f))
-                            NxPill(if (settings.logLevel == level) "ВЫБРАН" else level.uppercase(), if (settings.logLevel == level) Nx.Green else Nx.Muted)
-                        }
-                    }
+        NxCard(onClick = { showLogLevelDialog = true }) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Уровень логирования ядра", color = Nx.Text, fontWeight = FontWeight.SemiBold)
+                    Text("Trace, Debug, Info, Warn, Error, Fatal или Panic", color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 3.dp))
                 }
+                NxPill(settings.logLevel.uppercase(), Nx.Violet)
+                Text("›", color = Nx.Violet, fontSize = 24.sp, modifier = Modifier.padding(start = 8.dp))
             }
+            Text("Более подробные журналы могут содержать технические сведения о доменах и соединениях. Для обычной работы рекомендуется Warning.", color = Nx.Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp))
         }
         NxCard {
             Text("Фоновая работа Android", color = Nx.Text, fontWeight = FontWeight.SemiBold)
@@ -496,46 +509,14 @@ internal fun AppPreferencesPage(settings: AppSettings, onSettingsChange: (AppSet
             Text(if (batteryOptimizationIgnored) "Оптимизация батареи для Tornex отключена." else "Оптимизация батареи активна. Android или оболочка производителя могут ограничивать фоновую работу VPN.", color = Nx.Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
             NxGhostButton("Открыть сведения о Tornex", onOpenAppDetails, Modifier.fillMaxWidth())
         }
-        NxCard {
-            Text("Тема интерфейса", color = Nx.Text, fontWeight = FontWeight.SemiBold)
-            val themes = listOf("Системная", "Тёмная", "Светлая", "Зелёная", "Dendi", "AMOLED")
-            val themeValues = listOf("system", "dark", "light", "green", "dendi", "amoled")
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                themes.forEachIndexed { index, label ->
-                    NxCard(onClick = { onSettingsChange(settings.copy(themeMode = themeValues[index], materialYouEnabled = settings.materialYouEnabled && themeValues[index] in setOf("system", "dark", "light"))) }, padding = 10,
-                        borderColor = if (settings.themeMode == themeValues[index]) Nx.Violet else Nx.Line) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(label, color = Nx.Text, modifier = Modifier.weight(1f))
-                            if (settings.themeMode == themeValues[index]) NxPill("ВЫБРАНА", Nx.Green)
-                        }
-                    }
+        NxCard(onClick = { showThemeDialog = true }) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Тема и оформление", color = Nx.Text, fontWeight = FontWeight.SemiBold)
+                    Text("Цветовая схема · ${themeLabel} · размер текста ${(settings.uiFontScale * 100).toInt()}%", color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 3.dp))
                 }
+                Text("Настроить", color = Nx.Violet, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
             }
-            NxSwitchRow("Material You", "Использовать системную динамическую палитру Android 12+ для системной, светлой и тёмной тем.", settings.materialYouEnabled, { onSettingsChange(settings.copy(materialYouEnabled = it)) }, enabled = android.os.Build.VERSION.SDK_INT >= 31 && settings.themeMode in setOf("system", "dark", "light"))
-            Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Размер текста", color = Nx.Text, fontWeight = FontWeight.SemiBold)
-                Text("${(fontScalePreview * 100).toInt()}%", color = Nx.Violet, fontWeight = FontWeight.Bold)
-            }
-            Slider(
-                value = fontScalePreview,
-                onValueChange = { fontScalePreview = it },
-                onValueChangeFinished = { onSettingsChange(settings.copy(uiFontScale = (fontScalePreview * 100).toInt() / 100f)) },
-                valueRange = 0.85f..1.30f,
-                steps = 8
-            )
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Меньше", color = Nx.Muted, fontSize = 10.sp)
-                Text("Больше", color = Nx.Muted, fontSize = 10.sp)
-            }
-            Text("Стиль главного экрана", color = Nx.Text, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp))
-            NxSegmented(listOf("Классический", "Компактный"), if (settings.connectionStyle == "compact") 1 else 0) {
-                onSettingsChange(settings.copy(connectionStyle = if (it == 0) "classic" else "compact"))
-            }
-            NxSwitchRow("Закрепить кнопку подключения", "В классическом режиме кнопка подключения остаётся закреплённой при прокрутке главного экрана.", settings.pinConnectionButton, { onSettingsChange(settings.copy(pinConnectionButton = it)) })
-            NxSwitchRow("Виброотклик", "Короткая тактильная обратная связь на основных кнопках и переключателях Tornex.", settings.hapticsEnabled, { onSettingsChange(settings.copy(hapticsEnabled = it)) })
-            NxSwitchRow("Держать экран включённым при подключении", "Не выключать экран, пока VPN подключён и Tornex открыта на переднем плане. Android всё равно может выключить экран после ухода приложения в фон.", settings.keepScreenOnWhileConnected, { onSettingsChange(settings.copy(keepScreenOnWhileConnected = it)) })
-            NxSwitchRow("Мониторинг памяти", "Показывать на главном экране PSS-память процесса Tornex. Это наблюдение, а не жёсткий лимит памяти sing-box.", settings.showMemoryMonitor, { onSettingsChange(settings.copy(showMemoryMonitor = it)) })
-            Text("Язык интерфейса: русский. Другие переводы пока отсутствуют — переключатель не показывается, чтобы не имитировать локализацию.", color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
         }
         NxCard {
             Text("Хранение журнала", color = Nx.Text, fontWeight = FontWeight.SemiBold)
@@ -547,11 +528,108 @@ internal fun AppPreferencesPage(settings: AppSettings, onSettingsChange: (AppSet
             Text("Срок ограничивает хранимые события приложения; технические журналы Android и ядра могут подчиняться собственным правилам.", color = Nx.Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 5.dp))
         }
     }
+    if (showLogLevelDialog) {
+        LogLevelDialog(
+            selected = settings.logLevel,
+            onSelect = { level -> onSettingsChange(settings.copy(logLevel = level)); showLogLevelDialog = false },
+            onDismiss = { showLogLevelDialog = false }
+        )
+    }
+    if (showThemeDialog) {
+        ThemeSettingsDialog(settings, onSettingsChange, onDismiss = { showThemeDialog = false })
+    }
+}
+
+@Composable
+private fun LogLevelDialog(selected: String, onSelect: (String) -> Unit, onDismiss: () -> Unit) {
+    val levels = listOf("trace", "debug", "info", "warn", "error", "fatal", "panic")
+    val labels = listOf("Trace", "Debug", "Info", "Warn", "Error", "Fatal", "Panic")
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Уровень логирования ядра") },
+        text = {
+            Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                levels.forEachIndexed { index, level ->
+                    NxCard(onClick = { onSelect(level) }, padding = 11, borderColor = if (selected == level) Nx.Violet else Nx.Line) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(labels[index], color = Nx.Text, modifier = Modifier.weight(1f))
+                            NxPill(if (selected == level) "ВЫБРАН" else level.uppercase(), if (selected == level) Nx.Green else Nx.Muted)
+                        }
+                    }
+                }
+                Text("Warning рекомендуется для обычной работы. Trace и Debug могут содержать технические сведения о доменах и соединениях.", color = Nx.Muted, fontSize = 11.sp)
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Готово") } }
+    )
+}
+
+@Composable
+private fun ThemeSettingsDialog(settings: AppSettings, onSettingsChange: (AppSettings) -> Unit, onDismiss: () -> Unit) {
+    var fontScalePreview by remember(settings.uiFontScale) { mutableStateOf(settings.uiFontScale) }
+    val themes = listOf("Системная", "Тёмная", "Светлая", "Зелёная", "Dendi", "AMOLED")
+    val themeValues = listOf("system", "dark", "light", "green", "dendi", "amoled")
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Тема интерфейса") },
+        text = {
+            Column(Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                themes.forEachIndexed { index, label ->
+                    NxCard(
+                        onClick = {
+                            onSettingsChange(settings.copy(
+                                themeMode = themeValues[index],
+                                materialYouEnabled = settings.materialYouEnabled && themeValues[index] in setOf("system", "dark", "light")
+                            ))
+                        },
+                        padding = 10,
+                        borderColor = if (settings.themeMode == themeValues[index]) Nx.Violet else Nx.Line
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(label, color = Nx.Text, modifier = Modifier.weight(1f))
+                            if (settings.themeMode == themeValues[index]) NxPill("ВЫБРАНА", Nx.Green)
+                        }
+                    }
+                }
+                NxSwitchRow(
+                    "Material You",
+                    "Использовать системную динамическую палитру Android 12+ для системной, светлой и тёмной тем.",
+                    settings.materialYouEnabled,
+                    { onSettingsChange(settings.copy(materialYouEnabled = it)) },
+                    enabled = android.os.Build.VERSION.SDK_INT >= 31 && settings.themeMode in setOf("system", "dark", "light")
+                )
+                Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Размер текста", color = Nx.Text, fontWeight = FontWeight.SemiBold)
+                    Text("${(fontScalePreview * 100).toInt()}%", color = Nx.Violet, fontWeight = FontWeight.Bold)
+                }
+                Slider(
+                    value = fontScalePreview,
+                    onValueChange = { fontScalePreview = it },
+                    onValueChangeFinished = { onSettingsChange(settings.copy(uiFontScale = (fontScalePreview * 100).toInt() / 100f)) },
+                    valueRange = 0.85f..1.30f,
+                    steps = 8
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Меньше", color = Nx.Muted, fontSize = 10.sp)
+                    Text("Больше", color = Nx.Muted, fontSize = 10.sp)
+                }
+                Text("Стиль главного экрана", color = Nx.Text, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp))
+                NxSegmented(listOf("Классический", "Компактный"), if (settings.connectionStyle == "compact") 1 else 0) {
+                    onSettingsChange(settings.copy(connectionStyle = if (it == 0) "classic" else "compact"))
+                }
+                NxSwitchRow("Закрепить кнопку подключения", "В классическом режиме кнопка подключения остаётся закреплённой при прокрутке главного экрана.", settings.pinConnectionButton, { onSettingsChange(settings.copy(pinConnectionButton = it)) })
+                NxSwitchRow("Виброотклик", "Короткая тактильная обратная связь на основных кнопках и переключателях Tornex.", settings.hapticsEnabled, { onSettingsChange(settings.copy(hapticsEnabled = it)) })
+                NxSwitchRow("Держать экран включённым при подключении", "Не выключать экран, пока VPN подключён и Tornex открыта на переднем плане. Android всё равно может выключить экран после ухода приложения в фон.", settings.keepScreenOnWhileConnected, { onSettingsChange(settings.copy(keepScreenOnWhileConnected = it)) })
+                NxSwitchRow("Мониторинг памяти", "Показывать на главном экране PSS-память процесса Tornex. Это наблюдение, а не жёсткий лимит памяти sing-box.", settings.showMemoryMonitor, { onSettingsChange(settings.copy(showMemoryMonitor = it)) })
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Готово") } }
+    )
 }
 
 @Composable
 internal fun UrlSchemesPage(onBack: () -> Unit, onCopy: (String, String) -> Unit) {
-    val rows = listOf(
+    val importRows = listOf(
         "Импорт конфигурации" to "v2raytun://import/{CONFIG_KEY}",
         "Импорт подписки" to "v2raytun://import/{URL}",
         "Импорт Tornex (текст/URL)" to "tornex://import?url={URL_ENCODED}",
@@ -560,7 +638,9 @@ internal fun UrlSchemesPage(onBack: () -> Unit, onCopy: (String, String) -> Unit
         "Импорт rule-set" to "v2raytun://import-ruleset/{URL_ENCODED}",
         "Импорт правил маршрутизации" to "v2raytun://import_route/{BASE64_JSON}",
         "INCY: добавить маршруты" to "incy://routing/add/{BASE64_JSON}",
-        "INCY: добавить и применить маршруты" to "incy://routing/onadd/{BASE64_JSON}",
+        "INCY: добавить и применить маршруты" to "incy://routing/onadd/{BASE64_JSON}"
+    )
+    val managementRows = listOf(
         "Подключить" to "tornex://control/start",
         "Открыть и подключить (INCY)" to "incy://open",
         "Подключить (INCY)" to "incy://connect",
@@ -572,32 +652,73 @@ internal fun UrlSchemesPage(onBack: () -> Unit, onCopy: (String, String) -> Unit
         "Переключить VPN (INCY)" to "incy://toggle",
         "Обновить подписки" to "tornex://control/update"
     )
+    var activeDialog by remember { mutableStateOf<String?>(null) }
     FeaturePage("Схемы URL", "Скопируйте ссылку для внешнего запуска Tornex", onBack) {
         NxCard {
             Text("Добавить конфигурацию", fontWeight = FontWeight.SemiBold, color = Nx.Text)
-            Text("Ссылка vless://, vmess://, trojan://, ss://, hysteria2://, tuic://, anytls:// или текст JSON/профиля может передаваться через ACTION_VIEW / ACTION_SEND.", color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp))
+            Text("Ссылки vless://, vmess://, trojan://, ss://, hysteria2://, tuic://, anytls:// и текст JSON/профиля могут передаваться через ACTION_VIEW / ACTION_SEND.", color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp))
         }
-        NxCard {
-            Text("Управление", fontWeight = FontWeight.SemiBold, color = Nx.Text)
-            Text("Команды выполняются только после явного открытия URI пользователем. Приложение не предоставляет удалённый сетевой интерфейс управления.", color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp))
-        }
-        rows.forEach { (title, value) ->
-            NxCard {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(title, color = Nx.Text, fontWeight = FontWeight.Medium)
-                        Text(value, color = Nx.Muted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
-                    }
-                    TextButton(onClick = { onCopy(title, value) }) { Text("Копировать", color = Nx.Violet) }
+        NxCard(onClick = { activeDialog = "import" }) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Импорт конфигураций и подписок", fontWeight = FontWeight.SemiBold, color = Nx.Text)
+                    Text("Конфиги, HTTPS-подписки, rule-set и маршруты · ${importRows.size} схем", fontSize = 12.sp, color = Nx.Muted, modifier = Modifier.padding(top = 3.dp))
                 }
+                Text("Открыть ›", color = Nx.Violet, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
             }
         }
+        NxCard(onClick = { activeDialog = "manage" }) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Управление", fontWeight = FontWeight.SemiBold, color = Nx.Text)
+                    Text("Подключение, отключение, перезапуск и обновление · ${managementRows.size} схем", fontSize = 12.sp, color = Nx.Muted, modifier = Modifier.padding(top = 3.dp))
+                }
+                Text("Открыть ›", color = Nx.Violet, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+            }
+        }
+        NxCard {
+            Text("Безопасность команд", color = Nx.Text, fontWeight = FontWeight.SemiBold)
+            Text("Команды выполняются только после явного открытия URI пользователем. Приложение не предоставляет удалённый сетевой интерфейс управления.", color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp))
+        }
+    }
+    when (activeDialog) {
+        "import" -> UrlSchemeGroupDialog("Импорт конфигураций и подписок", importRows, onCopy, { activeDialog = null })
+        "manage" -> UrlSchemeGroupDialog("Управление Tornex", managementRows, onCopy, { activeDialog = null })
     }
 }
 
 @Composable
+private fun UrlSchemeGroupDialog(
+    title: String,
+    rows: List<Pair<String, String>>,
+    onCopy: (String, String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                rows.forEach { (label, value) ->
+                    NxCard(padding = 11) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(label, color = Nx.Text, fontWeight = FontWeight.Medium)
+                                Text(value, color = Nx.Muted, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
+                            }
+                            TextButton(onClick = { onCopy(label, value) }) { Text("Копировать", color = Nx.Violet) }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Готово") } }
+    )
+}
+
+@Composable
 internal fun TrafficPresetsPage(settings: AppSettings, onSettingsChange: (AppSettings) -> Unit, onBack: () -> Unit) {
-    var error by remember { mutableStateOf<String?>(null) }
+    var showCommunityCatalog by remember { mutableStateOf(false) }
     val presetIds = listOf("basic", "ru_direct", "tracker_block", "social_proxy")
     val presetNames = listOf("Базовый набор", ".RU / .SU напрямую", "Блокировка трекеров", "Социальные сети через VPN")
     val descriptions = listOf(
@@ -623,30 +744,24 @@ internal fun TrafficPresetsPage(settings: AppSettings, onSettingsChange: (AppSet
                 }
             }
         }
-        NxCard {
-            Text("Правила сообщества", color = Nx.Text, fontWeight = FontWeight.SemiBold)
-            Text("Готовые SRS rule-set для sing-box. Выберите действие для набора: Direct, Proxy или Block. Источники размещены в ветке sing проекта MetaCubeX.", color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp, bottom = 8.dp))
-        }
-        COMMUNITY_RULE_CATALOG.forEach { catalogItem ->
-            val exists = settings.remoteRuleSets.any { it.tag == catalogItem.tag || it.url == catalogItem.url }
-            NxCard {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(catalogItem.name, color = Nx.Text, fontWeight = FontWeight.SemiBold)
-                        Text("${catalogItem.tag} · ${catalogItem.outbound.uppercase()}", color = Nx.Muted, fontSize = 11.sp)
-                        Text(catalogItem.url, color = Nx.Muted, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
-                    TextButton(enabled = !exists && settings.remoteRuleSets.size < 20, onClick = {
-                        val item = catalogItem.ruleSet.copy(id = UUID.randomUUID().toString())
-                        val next = settings.remoteRuleSets + item
-                        runCatching { RoutingPolicyCompiler.buildRoute(settings.copy(remoteRuleSets = next), "proxy") }
-                            .onSuccess { onSettingsChange(settings.copy(remoteRuleSets = next)); error = null }
-                            .onFailure { error = it.message ?: "Не удалось добавить набор" }
-                    }) { Text(if (exists) "Добавлен" else if (settings.remoteRuleSets.size >= 20) "Лимит" else "Добавить") }
+        NxCard(onClick = { showCommunityCatalog = true }) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Правила сообщества", color = Nx.Text, fontWeight = FontWeight.SemiBold)
+                    Text("Готовые SRS-наборы: Китай, реклама, YouTube, соцсети и другие", color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
                 }
+                Text("${COMMUNITY_RULE_CATALOG.size} ›", color = Nx.Violet, fontWeight = FontWeight.SemiBold)
             }
         }
-        error?.let { NxCard(borderColor = Nx.Red) { Text(it, color = Nx.Red, fontSize = 12.sp) } }
+    }
+    if (showCommunityCatalog) {
+        CommunityRuleCatalogDialog(
+            title = "Правила сообщества",
+            subtitle = "Готовые SRS rule-set проекта MetaCubeX. Выберите набор, затем он появится в списке удалённых rule-set.",
+            settings = settings,
+            onSettingsChange = onSettingsChange,
+            onDismiss = { showCommunityCatalog = false }
+        )
     }
 }
 
@@ -762,8 +877,54 @@ private val COMMUNITY_RULE_CATALOG = listOf(
 )
 
 @Composable
+private fun CommunityRuleCatalogDialog(
+    title: String,
+    subtitle: String,
+    settings: AppSettings,
+    onSettingsChange: (AppSettings) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var error by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(Modifier.heightIn(max = 580.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Text(subtitle, color = Nx.Muted, fontSize = 12.sp)
+                COMMUNITY_RULE_CATALOG.forEach { catalogItem ->
+                    val item = catalogItem.ruleSet
+                    val exists = settings.remoteRuleSets.any { it.tag == item.tag || it.url == item.url }
+                    NxCard(padding = 11) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(catalogItem.name, color = Nx.Text, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                Text("${item.tag} · ${item.outbound.uppercase()}", color = Nx.Muted, fontSize = 10.sp)
+                                Text(item.url, color = Nx.Muted, fontSize = 9.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
+                            TextButton(
+                                enabled = !exists && settings.remoteRuleSets.size < 20,
+                                onClick = {
+                                    val added = item.copy(id = UUID.randomUUID().toString())
+                                    val next = settings.remoteRuleSets + added
+                                    runCatching { RoutingPolicyCompiler.buildRoute(settings.copy(remoteRuleSets = next), "proxy") }
+                                        .onSuccess { onSettingsChange(settings.copy(remoteRuleSets = next)); error = null }
+                                        .onFailure { error = it.message ?: "Не удалось добавить набор" }
+                                }
+                            ) { Text(if (exists) "Добавлен" else if (settings.remoteRuleSets.size >= 20) "Лимит" else "Добавить") }
+                        }
+                    }
+                }
+                error?.let { Text(it, color = Nx.Red, fontSize = 12.sp) }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Готово") } }
+    )
+}
+
+@Composable
 internal fun GeoResourcesPage(settings: AppSettings, onSettingsChange: (AppSettings) -> Unit, onBack: () -> Unit) {
     var showEditor by remember { mutableStateOf(false) }
+    var showCommunityCatalog by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<RemoteRuleSet?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     FeaturePage("Файлы георесурсов", "Удалённые rule-set для sing-box 1.14", onBack) {
@@ -772,41 +933,42 @@ internal fun GeoResourcesPage(settings: AppSettings, onSettingsChange: (AppSetti
             Text("Текущая версия sing-box использует rule-set: SRS (binary) или JSON source. Старые geosite.dat / geoip.dat от V2RayTun не являются прямой заменой и не импортируются как есть. Добавьте HTTPS URL к совместимому .srs либо source JSON.", color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp))
             NxPrimaryButton("Добавить rule-set", { editing = null; showEditor = true }, Modifier.fillMaxWidth())
         }
-        NxCard {
-            Text("Проверенные rule-set сообщества", color = Nx.Text, fontWeight = FontWeight.SemiBold)
-            Text("Это актуальные SRS-наборы для sing-box, а не старые geoip.dat/geosite.dat. Добавляются как удалённые rule-set и загружаются ядром по HTTPS.", color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
-            COMMUNITY_RULE_CATALOG.forEach { catalogItem ->
-                val item = catalogItem.ruleSet
-                val exists = settings.remoteRuleSets.any { it.tag == item.tag || it.url == item.url }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(item.tag, color = Nx.Text, fontSize = 13.sp)
-                        Text(item.url, color = Nx.Muted, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
-                    TextButton(enabled = !exists && settings.remoteRuleSets.size < 20, onClick = {
-                        val added = item.copy(id = UUID.randomUUID().toString())
-                        val next = settings.remoteRuleSets + added
-                        runCatching { RoutingPolicyCompiler.buildRoute(settings.copy(remoteRuleSets = next), "proxy") }
-                            .onSuccess { onSettingsChange(settings.copy(remoteRuleSets = next)); error = null }
-                            .onFailure { error = it.message ?: "Не удалось добавить набор" }
-                    }) { Text(if (exists) "Добавлен" else if (settings.remoteRuleSets.size >= 20) "Лимит" else "Добавить") }
+        NxCard(onClick = { showCommunityCatalog = true }) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Проверенные rule-set сообщества", color = Nx.Text, fontWeight = FontWeight.SemiBold)
+                    Text("Актуальные SRS-наборы для sing-box, загружаемые ядром по HTTPS.", color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
                 }
+                Text("${COMMUNITY_RULE_CATALOG.size} ›", color = Nx.Violet, fontWeight = FontWeight.SemiBold)
             }
         }
-        settings.remoteRuleSets.forEach { set ->
-            NxCard {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(set.tag, color = Nx.Text, fontWeight = FontWeight.SemiBold)
-                        Text(set.url, color = Nx.Muted, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Text("${set.format} · ${set.outbound} · ${if (set.enabled) "включён" else "выключен"}", color = Nx.Muted, fontSize = 10.sp)
+        if (settings.remoteRuleSets.isEmpty()) {
+            NxCard { Text("Пользовательские rule-set пока не добавлены.", color = Nx.Muted, fontSize = 12.sp) }
+        } else {
+            settings.remoteRuleSets.forEach { set ->
+                NxCard {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(set.tag, color = Nx.Text, fontWeight = FontWeight.SemiBold)
+                            Text(set.url, color = Nx.Muted, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text("${set.format} · ${set.outbound} · ${if (set.enabled) "включён" else "выключен"}", color = Nx.Muted, fontSize = 10.sp)
+                        }
+                        TextButton(onClick = { editing = set; showEditor = true }) { Text("Изменить") }
+                        TextButton(onClick = { onSettingsChange(settings.copy(remoteRuleSets = settings.remoteRuleSets - set)) }) { Text("Удалить", color = Nx.Red) }
                     }
-                    TextButton(onClick = { editing = set; showEditor = true }) { Text("Изменить") }
-                    TextButton(onClick = { onSettingsChange(settings.copy(remoteRuleSets = settings.remoteRuleSets - set)) }) { Text("Удалить", color = Nx.Red) }
                 }
             }
         }
         error?.let { NxCard(borderColor = Nx.Red) { Text(it, color = Nx.Red, fontSize = 12.sp) } }
+    }
+    if (showCommunityCatalog) {
+        CommunityRuleCatalogDialog(
+            title = "Проверенные rule-set сообщества",
+            subtitle = "SRS-наборы MetaCubeX. Выберите нужные, чтобы добавить их в список rule-set Tornex.",
+            settings = settings,
+            onSettingsChange = onSettingsChange,
+            onDismiss = { showCommunityCatalog = false }
+        )
     }
     if (showEditor) {
         RuleSetDialog(editing, onDismiss = { showEditor = false }, onSave = { item ->

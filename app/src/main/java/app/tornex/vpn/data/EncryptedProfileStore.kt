@@ -328,6 +328,7 @@ class EncryptedProfileStore(private val directory: File) {
                 }
                 subscription.webPageUrl?.let { put("webPageUrl", it) }
             put("pinned", subscription.pinned)
+            put("enabled", subscription.enabled)
             put("hideServers", subscription.hideServers)
             put("allowInsecureTls", subscription.allowInsecureTls)
             put("sendHwidCookie", subscription.sendHwidCookie)
@@ -345,7 +346,6 @@ class EncryptedProfileStore(private val directory: File) {
             put("blockedDomains", JSONArray(snapshot.settings.blockedDomains.distinct().take(200)))
             put("autoReconnect", snapshot.settings.autoReconnect)
             put("bypassLan", snapshot.settings.bypassLan)
-            put("killSwitchRequested", snapshot.settings.killSwitchRequested)
             put("autoRefreshSubscriptions", snapshot.settings.autoRefreshSubscriptions)
             put("autoPingServers", snapshot.settings.autoPingServers)
             put("serverSortOrder", normalizeStoredServerSortOrder(snapshot.settings.serverSortOrder))
@@ -520,6 +520,8 @@ class EncryptedProfileStore(private val directory: File) {
                 usage = usage,
                 webPageUrl = item.optString("webPageUrl").takeIf { value -> value.isNotBlank() && value != "null" },
                 pinned = item.optBoolean("pinned", false),
+                // Older vault snapshots have no enabled key, so preserve their previous all-enabled behavior.
+                enabled = item.optBoolean("enabled", true),
                 hideServers = item.optBoolean("hideServers", false),
                 allowInsecureTls = item.optBoolean("allowInsecureTls", false),
                 sendHwidCookie = item.optBoolean("sendHwidCookie", false),
@@ -533,6 +535,12 @@ class EncryptedProfileStore(private val directory: File) {
             )
         }
         val settingsJson = root.optJSONObject("settings") ?: JSONObject()
+        val storedPingSort = settingsJson.optString("pingResultSortOrder", "time").takeIf { it in setOf("time", "name") } ?: "time"
+        val storedServerSort = normalizeStoredServerSortOrder(settingsJson.optString("serverSortOrder", "default"))
+        // Older builds stored the Ping-page sort separately. Migrate the old
+        // "name" preference into the actual server-list ordering when no
+        // explicit list-order setting was persisted.
+        val effectiveServerSort = if (storedServerSort == "default" && storedPingSort == "name") "name" else storedServerSort
         val settings = AppSettings(
             dnsMode = normalizeStoredDnsMode(settingsJson.optString("dnsMode", "cloudflare")),
             routingMode = normalizeStoredRoutingMode(settingsJson.optString("routingMode", "all")),
@@ -545,10 +553,9 @@ class EncryptedProfileStore(private val directory: File) {
             blockedDomains = readStringList(settingsJson.optJSONArray("blockedDomains"), 200) { it.matches(Regex("(?i)([a-z0-9-]+\\.)*[a-z0-9-]+")) },
             autoReconnect = settingsJson.optBoolean("autoReconnect", true),
             bypassLan = settingsJson.optBoolean("bypassLan", true),
-            killSwitchRequested = settingsJson.optBoolean("killSwitchRequested", false),
             autoRefreshSubscriptions = settingsJson.optBoolean("autoRefreshSubscriptions", false),
             autoPingServers = settingsJson.optBoolean("autoPingServers", false),
-            serverSortOrder = normalizeStoredServerSortOrder(settingsJson.optString("serverSortOrder", "default")),
+            serverSortOrder = effectiveServerSort,
             serverPingFilter = normalizeStoredPingFilter(settingsJson.optString("serverPingFilter", "all")),
             latencyTestUrl = settingsJson.optString("latencyTestUrl", "https://www.gstatic.com/generate_204")
                 .takeIf { value -> runCatching { java.net.URI(value) }.getOrNull()?.let { it.scheme.equals("https", true) && !it.host.isNullOrBlank() && it.userInfo == null } == true }
@@ -556,7 +563,13 @@ class EncryptedProfileStore(private val directory: File) {
             autoRefreshOnLaunch = settingsJson.optBoolean("autoRefreshOnLaunch", false),
             subscriptionRefreshIntervalMinutes = settingsJson.optInt("subscriptionRefreshIntervalMinutes", 1440).coerceIn(30, 43800),
             notifyOnSubscriptionUpdate = settingsJson.optBoolean("notifyOnSubscriptionUpdate", false),
-            subscriptionUserAgent = settingsJson.optString("subscriptionUserAgent", "TornexVPN/0.28.1 Android").replace(Regex("[\\r\\n]"), " ").take(256).ifBlank { "TornexVPN/0.28.1 Android" },
+            subscriptionUserAgent = settingsJson.optString("subscriptionUserAgent", "TornexVPN/1.0.0 Android")
+                .replace(Regex("[\\r\\n]"), " ").take(256).trim()
+                .let { stored ->
+                    // Migrate built-in defaults from older app builds, but keep a custom User-Agent.
+                    if (stored.isBlank() || stored == "TornexVPN/0.28.1 Android" || stored == "TornexVPN/0.29.0 Android" || stored == "TornexVPN Android")
+                        "TornexVPN/1.0.0 Android" else stored
+                },
             subscriptionRequestTimeoutSeconds = settingsJson.optInt("subscriptionRequestTimeoutSeconds", 15).coerceIn(5, 60),
             sendHwidInCookie = settingsJson.optBoolean("sendHwidInCookie", false),
             pingOnLaunch = settingsJson.optBoolean("pingOnLaunch", false),
@@ -566,7 +579,7 @@ class EncryptedProfileStore(private val directory: File) {
             pingMode = settingsJson.optString("pingMode", "default").takeIf { it in setOf("default", "double", "keepalive") } ?: "default",
             pingTimeoutSeconds = settingsJson.optInt("pingTimeoutSeconds", 5).coerceIn(3, 30),
             pingTestUrl = settingsJson.optString("pingTestUrl", "https://www.gstatic.com/generate_204").takeIf { value -> runCatching { java.net.URI(value) }.getOrNull()?.let { it.scheme.equals("https", true) && !it.host.isNullOrBlank() && it.userInfo == null } == true }?.take(2048) ?: "https://www.gstatic.com/generate_204",
-            pingResultSortOrder = settingsJson.optString("pingResultSortOrder", "time").takeIf { it in setOf("time", "name") } ?: "time",
+            pingResultSortOrder = if (effectiveServerSort == "name") "name" else "time",
             pingDisplayMode = settingsJson.optString("pingDisplayMode", "numeric").takeIf { it in setOf("numeric", "scale", "both", "dots") } ?: "numeric",
             uiFontScale = settingsJson.optDouble("uiFontScale", 1.0).toFloat().coerceIn(0.85f, 1.3f),
             sniffingEnabled = settingsJson.optBoolean("sniffingEnabled", true),

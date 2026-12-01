@@ -1,5 +1,7 @@
 package app.tornex.vpn
 
+import android.content.res.Configuration
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
@@ -13,11 +15,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -31,6 +35,7 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.Search
@@ -39,6 +44,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -46,6 +52,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.Switch
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
@@ -57,6 +64,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -100,6 +108,14 @@ internal fun HomeScreen(
     vpnMessage: String,
     traffic: TrafficUiState,
     probeSummary: String?,
+    selectedPingMs: Long?,
+    selectedProbeRunning: Boolean,
+    onProbeSelected: () -> Unit,
+    autoSelectRunning: Boolean,
+    autoSelectProgress: Int,
+    autoSelectTotal: Int,
+    autoSelectAvailable: Boolean,
+    onAutoSelect: () -> Unit,
     latencyMs: Long?,
     connectionDuration: String?,
     scrollLongNames: Boolean,
@@ -109,6 +125,7 @@ internal fun HomeScreen(
     onConnect: () -> Unit,
     onExportSelected: () -> Unit
 ) {
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val selected = snapshot.nodes.firstOrNull { it.id == snapshot.selectedNodeId } ?: snapshot.nodes.firstOrNull()
     val connected = vpnStatus == TornexVpnService.STATE_TUN_READY
     val starting = vpnStatus == TornexVpnService.STATE_STARTING
@@ -119,27 +136,32 @@ internal fun HomeScreen(
         failed -> Nx.Red
         else -> Nx.Violet
     }
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 130.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        item {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(34.dp).clip(RoundedCornerShape(11.dp)).background(Nx.Brand), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Default.Shield, null, tint = Color(0xFF0B0820), modifier = Modifier.size(20.dp))
-                }
-                Spacer(Modifier.width(10.dp))
-                Text("Tornex", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Nx.Text)
-                Spacer(Modifier.weight(1f))
-                NxPill(
-                    when { connected -> "ONLINE"; starting -> "WAIT"; failed -> "ERROR"; else -> "OFFLINE" },
-                    accent
-                )
+    Column(Modifier.fillMaxSize()) {
+        // Static brand bar: it remains visible while only the page content scrolls.
+        Row(
+            Modifier.fillMaxWidth()
+                .background(Nx.Bg.copy(alpha = 0.98f))
+                .padding(horizontal = 20.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(Modifier.size(34.dp).clip(RoundedCornerShape(11.dp)).background(Nx.Brand), contentAlignment = Alignment.Center) {
+                Icon(Icons.Default.Shield, null, tint = Color(0xFF0B0820), modifier = Modifier.size(20.dp))
             }
+            Spacer(Modifier.width(10.dp))
+            Text("Tornex", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Nx.Text)
+            Spacer(Modifier.weight(1f))
+            NxPill(
+                when { connected -> "ONLINE"; starting -> "WAIT"; failed -> "ERROR"; else -> "OFFLINE" },
+                accent
+            )
         }
-        if (pinConnectionButton) {
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = nxScreenBottomPadding()),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+        if (pinConnectionButton && !isLandscape) {
             stickyHeader {
                 ConnectionPanel(
                     connected, starting, failed, connectionDuration, selected != null,
@@ -151,10 +173,19 @@ internal fun HomeScreen(
             item {
                 ConnectionPanel(
                     connected, starting, failed, connectionDuration, selected != null,
-                    connectionStyle == "compact", onConnect,
+                    connectionStyle == "compact" || isLandscape, onConnect,
                     Modifier.fillMaxWidth().padding(top = 4.dp)
                 )
             }
+        }
+        item {
+            NxGhostButton(
+                text = if (autoSelectRunning) "Проверяем серверы: $autoSelectProgress/$autoSelectTotal" else "Автовыбор быстрого сервера",
+                onClick = onAutoSelect,
+                modifier = Modifier.fillMaxWidth(),
+                icon = Icons.Default.Speed,
+                enabled = autoSelectAvailable && !autoSelectRunning
+            )
         }
         if (failed && vpnMessage.isNotBlank()) {
             item {
@@ -180,12 +211,24 @@ internal fun HomeScreen(
                             )
                             Text(selected.endpointLabel(), fontSize = 12.sp, color = Nx.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        if (connected && latencyMs != null) NxPill("$latencyMs мс", Nx.Green)
+                        if (connected && latencyMs != null && latencyMs > 0L) NxPill("$latencyMs мс", Nx.Green)
                         Icon(Icons.Default.ChevronRight, null, tint = Nx.Muted)
                     }
-                    val caption = if (connected && latencyMs == null) "Проверка задержки через VPN…" else probeSummary
-                    if (!caption.isNullOrBlank()) {
-                        Text(caption, fontSize = 11.sp, color = Nx.Muted, modifier = Modifier.padding(top = 10.dp), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        TextButton(onClick = onProbeSelected, enabled = !selectedProbeRunning) {
+                            Text(if (selectedProbeRunning) "Проверка…" else "Проверить", color = Nx.Cyan, fontWeight = FontWeight.SemiBold)
+                        }
+                        if (selectedPingMs != null && selectedPingMs > 0L) NxPill("${selectedPingMs} мс", Nx.Green)
+                        if (!probeSummary.isNullOrBlank()) {
+                            Text(probeSummary, color = Nx.Muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        }
+                    }
+                    if (connected && latencyMs == null) {
+                        Text("Задержка через активный VPN ещё не измерена", fontSize = 10.sp, color = Nx.Muted)
                     }
                 }
             }
@@ -232,8 +275,13 @@ internal fun HomeScreen(
                 modifier = Modifier.fillMaxWidth()
             )
         }
+        }
     }
 }
+
+private fun formatSubscriptionUpdateTime(timestampMillis: Long): String = runCatching {
+    java.text.SimpleDateFormat("dd.MM HH:mm", java.util.Locale.getDefault()).format(java.util.Date(timestampMillis))
+}.getOrDefault("—")
 
 @Composable
 private fun MemoryMonitorCard() {
@@ -426,22 +474,28 @@ internal fun ServersScreen(
     }
     fun applyNodeSort(nodes: List<NodeProfile>): List<NodeProfile> =
         if (sortMode == "none") nodes else nodes.sortedWith(order)
-    val byId = filtered.associateBy { it.id }
     val sections = snapshot.subscriptions.sortedByDescending { it.pinned }.mapNotNull { sub ->
-        val list = applyNodeSort(sub.nodeIds.mapNotNull { byId[it] })
-        if (list.isEmpty()) null else sub to list
+        val list = applyNodeSort(filtered.filter { node -> node.id in sub.nodeIds || node.subscriptionId == sub.id })
+        if (list.isEmpty() && sub.enabled) null else sub to list
     }
+    val linkedNodeIds = snapshot.subscriptions.flatMapTo(HashSet()) { it.nodeIds }
     val knownSubscriptionIds = snapshot.subscriptions.map { it.id }.toSet()
-    val standalone = applyNodeSort(filtered.filter { it.subscriptionId == null || it.subscriptionId !in knownSubscriptionIds })
+    val standalone = applyNodeSort(filtered.filter { node ->
+        node.id !in linkedNodeIds && (node.subscriptionId == null || node.subscriptionId !in knownSubscriptionIds)
+    })
     val measured = snapshot.nodes.count { it.id in pingMsByNode }
     var managementMenuExpanded by remember { mutableStateOf(false) }
     var subscriptionMenuId by remember { mutableStateOf<String?>(null) }
     var collapsedSubscriptionIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var editingSubscription by remember { mutableStateOf<SubscriptionProfile?>(null) }
+    var filterDialogOpen by remember { mutableStateOf(false) }
+    val activeFilterCount = (if (protocolFilter != "all") 1 else 0) +
+        (if (sortMode != "none") 1 else 0) +
+        (if (pingFilter != "all") 1 else 0)
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 130.dp),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = nxScreenBottomPadding()),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
@@ -483,11 +537,15 @@ internal fun ServersScreen(
             }
         }
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                NxPrimaryButton("Добавить", onImport, Modifier.weight(1f), icon = Icons.Default.Add)
-                NxGhostButton("Файл", onImportFile, Modifier.weight(1f), icon = Icons.Default.FolderOpen)
-                NxGhostButton("Буфер", onImportClipboard, Modifier.weight(1f), icon = Icons.Default.FolderOpen)
-                NxGhostButton("QR", onScanQr, Modifier.weight(1f), icon = Icons.Default.QrCodeScanner)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    NxPrimaryButton("Добавить", onImport, Modifier.weight(1f), icon = Icons.Default.Add)
+                    NxGhostButton("Файл", onImportFile, Modifier.weight(1f), icon = Icons.Default.FolderOpen)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    NxGhostButton("Буфер", onImportClipboard, Modifier.weight(1f), icon = Icons.Default.FolderOpen)
+                    NxGhostButton("QR", onScanQr, Modifier.weight(1f), icon = Icons.Default.QrCodeScanner)
+                }
             }
         }
         item {
@@ -507,54 +565,21 @@ internal fun ServersScreen(
             NxSearchField(query, onQueryChange, "Поиск по названию, адресу или протоколу", Icons.Default.Search)
         }
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Протокол", fontSize = 11.sp, color = Nx.Muted, fontWeight = FontWeight.SemiBold)
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    listOf(
-                        "all" to "Все", "vless" to "VLESS", "vmess" to "VMess", "trojan" to "Trojan",
-                        "shadowsocks" to "Shadowsocks", "hysteria2" to "Hysteria2", "tuic" to "TUIC",
-                        "wireguard" to "WireGuard", "anytls" to "AnyTLS", "socks" to "SOCKS", "other" to "Другие"
-                    ).forEach { (key, label) ->
-                        FilterChip(selected = protocolFilter == key, onClick = { protocolFilter = key }, label = { Text(label) })
-                    }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                NxGhostButton(
+                    text = "Фильтр",
+                    onClick = { filterDialogOpen = true },
+                    modifier = Modifier.weight(1f),
+                    icon = Icons.Default.Tune
+                )
+                if (activeFilterCount > 0) {
+                    NxPill("Активно: $activeFilterCount", Nx.Cyan)
                 }
             }
-        }
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Сортировка", fontSize = 11.sp, color = Nx.Muted, fontWeight = FontWeight.SemiBold)
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FilterChip(selected = sortMode == "none", onClick = { onSortModeChange("none") }, label = { Text("Без сортировки") })
-                    FilterChip(selected = sortMode == "ping", onClick = { onSortModeChange("ping") }, label = { Text("По пингу") })
-                    FilterChip(selected = sortMode == "name", onClick = { onSortModeChange("name") }, label = { Text("По алфавиту") })
-                    FilterChip(selected = sortMode == "default", onClick = { onSortModeChange("default") }, label = { Text("Избранные") })
-                }
-            }
-        }
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Фильтр по задержке", fontSize = 11.sp, color = Nx.Muted, fontWeight = FontWeight.SemiBold)
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FilterChip(selected = pingFilter == "all", onClick = { onPingFilterChange("all") }, label = { Text("Все") })
-                    FilterChip(selected = pingFilter == "fast", onClick = { onPingFilterChange("fast") }, label = { Text("≤100 мс") })
-                    FilterChip(selected = pingFilter == "medium", onClick = { onPingFilterChange("medium") }, label = { Text("101–200 мс") })
-                    FilterChip(selected = pingFilter == "slow", onClick = { onPingFilterChange("slow") }, label = { Text(">200 мс") })
-                    FilterChip(selected = pingFilter == "untested", onClick = { onPingFilterChange("untested") }, label = { Text("Без замера") })
-                }
-            }
-            Text(
-                "Для TCP-протоколов отображается время установки TCP-соединения. Для UDP проверяется DNS; такой результат не выдаётся за ping.",
-                fontSize = 10.sp, color = Nx.Muted, modifier = Modifier.padding(start = 4.dp, top = 2.dp)
-            )
         }
         if (filtered.isEmpty()) {
             item {
@@ -575,51 +600,156 @@ internal fun ServersScreen(
         }
         sections.forEach { (subscription, nodes) ->
             item(key = "sub-${subscription.id}") {
-                Column(Modifier.padding(top = 8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (allowCollapseSubscriptions && !subscription.hideServers) {
-                            TextButton(onClick = {
-                                collapsedSubscriptionIds = if (subscription.id in collapsedSubscriptionIds) collapsedSubscriptionIds - subscription.id else collapsedSubscriptionIds + subscription.id
-                            }) { Text(if (subscription.id in collapsedSubscriptionIds) "▸" else "▾", color = Nx.Violet) }
-                        }
-                        NxSectionLabel(subscription.name, Modifier.weight(1f))
-                        if (subscription.pinned) NxPill("ЗАКРЕПЛЕНО", Nx.Violet)
-                        Text("${nodes.size}", fontSize = 11.sp, color = Nx.Muted)
-                        IconButton(onClick = { onRefreshSubscription(subscription) }) {
-                            Icon(Icons.Default.Refresh, contentDescription = "Обновить подписку ${subscription.name}", tint = Nx.Violet)
-                        }
-                        IconButton(onClick = { onPingSubscription(subscription) }, enabled = nodes.none { it.id in probingNodeIds } && !isProbingAll) {
-                            Icon(Icons.Default.Speed, contentDescription = "Проверить серверы подписки ${subscription.name}", tint = Nx.Cyan)
-                        }
-                        Box {
-                            IconButton(onClick = { subscriptionMenuId = subscription.id }) {
-                                Icon(Icons.Default.MoreVert, contentDescription = "Действия с подпиской", tint = Nx.Muted)
+                val allSubscriptionNodes = snapshot.nodes.filter { it.id in subscription.nodeIds || it.subscriptionId == subscription.id }
+                val completedChecks = allSubscriptionNodes.count { node ->
+                    node.id !in probingNodeIds && (node.id in pingMsByNode || probeResults.containsKey(node.id))
+                }
+                val activeChecks = allSubscriptionNodes.count { it.id in probingNodeIds }
+                NxCard(
+                    padding = 12,
+                    borderColor = if (subscription.pinned) Nx.Violet.copy(alpha = 0.65f) else Nx.Line,
+                    container = if (subscription.enabled) Nx.Surface else Nx.Surface.copy(alpha = 0.78f)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            if (allowCollapseSubscriptions && subscription.enabled && !subscription.hideServers) {
+                                TextButton(
+                                    onClick = {
+                                        collapsedSubscriptionIds = if (subscription.id in collapsedSubscriptionIds) {
+                                            collapsedSubscriptionIds - subscription.id
+                                        } else {
+                                            collapsedSubscriptionIds + subscription.id
+                                        }
+                                    },
+                                    modifier = Modifier.size(26.dp),
+                                    contentPadding = PaddingValues(0.dp)
+                                ) {
+                                    Text(
+                                        if (subscription.id in collapsedSubscriptionIds) "›" else "⌄",
+                                        color = Nx.Muted,
+                                        fontSize = 20.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            } else {
+                                Spacer(Modifier.size(26.dp))
                             }
-                            DropdownMenu(expanded = subscriptionMenuId == subscription.id, onDismissRequest = { subscriptionMenuId = null }) {
-                                DropdownMenuItem(text = { Text("Обновить подписку") }, onClick = { subscriptionMenuId = null; onRefreshSubscription(subscription) })
-                                DropdownMenuItem(text = { Text("Проверить серверы") }, onClick = { subscriptionMenuId = null; onPingSubscription(subscription) })
-                                DropdownMenuItem(text = { Text("Редактировать") }, onClick = { subscriptionMenuId = null; editingSubscription = subscription })
-                                DropdownMenuItem(text = { Text(if (subscription.pinned) "Открепить" else "Закрепить") }, onClick = { subscriptionMenuId = null; onUpdateSubscription(subscription.copy(pinned = !subscription.pinned)) })
-                                DropdownMenuItem(text = { Text(if (subscription.hideServers) "Показать серверы" else "Скрыть серверы") }, onClick = { subscriptionMenuId = null; onUpdateSubscription(subscription.copy(hideServers = !subscription.hideServers)) })
-                                DropdownMenuItem(text = { Text(if (subscription.showOnHome) "Скрыть с главной" else "Показывать на главной") }, onClick = { subscriptionMenuId = null; onUpdateSubscription(subscription.copy(showOnHome = !subscription.showOnHome)) })
-                                DropdownMenuItem(text = { Text(if (subscription.keepExpanded) "Разрешить сворачивание" else "Не сворачивать") }, onClick = { subscriptionMenuId = null; onUpdateSubscription(subscription.copy(keepExpanded = !subscription.keepExpanded)) })
-                                DropdownMenuItem(text = { Text("Удалить подписку", color = Nx.Red) }, onClick = { subscriptionMenuId = null; onDeleteSubscription(subscription) })
+                            Box(
+                                Modifier.size(38.dp).clip(RoundedCornerShape(13.dp))
+                                    .background(Nx.Violet.copy(alpha = if (subscription.enabled) 0.16f else 0.08f))
+                                    .border(1.dp, Nx.Violet.copy(alpha = 0.28f), RoundedCornerShape(13.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Default.Shield, contentDescription = null, tint = if (subscription.enabled) Nx.Violet else Nx.Muted, modifier = Modifier.size(21.dp))
+                            }
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    subscription.name,
+                                    color = Nx.Text,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    "${allSubscriptionNodes.size} конфигураций · обновлено ${formatSubscriptionUpdateTime(subscription.updatedAt)}",
+                                    color = Nx.Muted,
+                                    fontSize = 9.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (subscription.pinned) {
+                                IconButton(
+                                    onClick = { onUpdateSubscription(subscription.copy(pinned = false)) },
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(Icons.Default.Star, contentDescription = "Открепить подписку", tint = Nx.Amber, modifier = Modifier.size(18.dp))
+                                }
+                            } else {
+                                IconButton(
+                                    onClick = { onUpdateSubscription(subscription.copy(pinned = true)) },
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(Icons.Default.StarBorder, contentDescription = "Закрепить подписку", tint = Nx.Muted, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                            if (subscription.customRefreshIntervalMinutes != null) {
+                                Text(
+                                    if (subscription.customRefreshIntervalMinutes % 60 == 0) "${subscription.customRefreshIntervalMinutes / 60}ч" else "${subscription.customRefreshIntervalMinutes}м",
+                                    color = Nx.Muted,
+                                    fontSize = 9.sp,
+                                    maxLines = 1
+                                )
+                            }
+                            IconButton(onClick = { onRefreshSubscription(subscription) }, modifier = Modifier.size(30.dp)) {
+                                Icon(Icons.Default.Refresh, contentDescription = "Обновить подписку ${subscription.name}", tint = Nx.Violet, modifier = Modifier.size(19.dp))
+                            }
+                            IconButton(
+                                onClick = { onPingSubscription(subscription) },
+                                modifier = Modifier.size(30.dp),
+                                enabled = subscription.enabled && allSubscriptionNodes.isNotEmpty() && activeChecks == 0 && !isProbingAll
+                            ) {
+                                Icon(Icons.Default.Speed, contentDescription = "Проверить серверы подписки: $completedChecks из ${allSubscriptionNodes.size}", tint = Nx.Cyan, modifier = Modifier.size(19.dp))
+                            }
+                            Box {
+                                IconButton(onClick = { subscriptionMenuId = subscription.id }, modifier = Modifier.size(30.dp)) {
+                                    Icon(Icons.Default.MoreVert, contentDescription = "Действия с подпиской", tint = Nx.Muted, modifier = Modifier.size(19.dp))
+                                }
+                                DropdownMenu(expanded = subscriptionMenuId == subscription.id, onDismissRequest = { subscriptionMenuId = null }) {
+                                    DropdownMenuItem(text = { Text("Обновить подписку") }, onClick = { subscriptionMenuId = null; onRefreshSubscription(subscription) })
+                                    DropdownMenuItem(text = { Text("Проверить серверы · ${completedChecks}/${allSubscriptionNodes.size}") }, enabled = subscription.enabled, onClick = { subscriptionMenuId = null; onPingSubscription(subscription) })
+                                    DropdownMenuItem(text = { Text("Редактировать") }, onClick = { subscriptionMenuId = null; editingSubscription = subscription })
+                                    DropdownMenuItem(text = { Text(if (subscription.enabled) "Отключить подписку" else "Включить подписку") }, onClick = { subscriptionMenuId = null; onUpdateSubscription(subscription.copy(enabled = !subscription.enabled)) })
+                                    DropdownMenuItem(text = { Text(if (subscription.pinned) "Открепить" else "Закрепить") }, onClick = { subscriptionMenuId = null; onUpdateSubscription(subscription.copy(pinned = !subscription.pinned)) })
+                                    DropdownMenuItem(text = { Text(if (subscription.hideServers) "Показать серверы" else "Скрыть серверы") }, onClick = { subscriptionMenuId = null; onUpdateSubscription(subscription.copy(hideServers = !subscription.hideServers)) })
+                                    DropdownMenuItem(text = { Text(if (subscription.showOnHome) "Скрыть с главной" else "Показывать на главной") }, onClick = { subscriptionMenuId = null; onUpdateSubscription(subscription.copy(showOnHome = !subscription.showOnHome)) })
+                                    DropdownMenuItem(text = { Text(if (subscription.keepExpanded) "Разрешить сворачивание" else "Не сворачивать") }, onClick = { subscriptionMenuId = null; onUpdateSubscription(subscription.copy(keepExpanded = !subscription.keepExpanded)) })
+                                    DropdownMenuItem(text = { Text("Удалить подписку", color = Nx.Red) }, onClick = { subscriptionMenuId = null; onDeleteSubscription(subscription) })
+                                }
                             }
                         }
-                    }
-                    SubscriptionUsageDetails(subscription.usage, subscription.webPageUrl, compact = true)
-                    subscription.supportUrl?.let { support ->
-                        Text("Поддержка: $support", color = Nx.Cyan, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 4.dp, top = 4.dp))
-                    }
-                    subscription.customRefreshIntervalMinutes?.let { interval ->
-                        Text("Свой интервал обновления: ${if (interval % 60 == 0) "${interval / 60} ч" else "$interval мин"}", color = Nx.Muted, fontSize = 10.sp, modifier = Modifier.padding(start = 4.dp, top = 2.dp))
-                    }
-                    if (subscription.hideServers || (allowCollapseSubscriptions && !subscription.keepExpanded && subscription.id in collapsedSubscriptionIds)) {
-                        Text("Серверы скрыты · ${nodes.size}", color = Nx.Muted, fontSize = 11.sp, modifier = Modifier.padding(start = 4.dp, top = 5.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            Text(
+                                if (subscription.enabled) "Активна" else "Отключена",
+                                color = if (subscription.enabled) Nx.Green else Nx.Amber,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                            Text(
+                                "· $completedChecks/${allSubscriptionNodes.size} проверено",
+                                color = Nx.Muted,
+                                fontSize = 10.sp,
+                                maxLines = 1
+                            )
+                            Spacer(Modifier.weight(1f))
+                            Switch(
+                                checked = subscription.enabled,
+                                onCheckedChange = { onUpdateSubscription(subscription.copy(enabled = it)) }
+                            )
+                        }
+                        SubscriptionUsageDetails(subscription.usage, subscription.webPageUrl, compact = true)
+                        subscription.supportUrl?.let { support ->
+                            Text("Поддержка: $support", color = Nx.Cyan, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (!subscription.enabled) {
+                            Text("Включите подписку, чтобы выбирать её серверы", color = Nx.Amber, fontSize = 11.sp)
+                        } else if (subscription.hideServers || (allowCollapseSubscriptions && !subscription.keepExpanded && subscription.id in collapsedSubscriptionIds)) {
+                            Text("Серверы скрыты · ${allSubscriptionNodes.size}", color = Nx.Muted, fontSize = 11.sp)
+                        }
                     }
                 }
             }
-            if (!subscription.hideServers && (!allowCollapseSubscriptions || subscription.keepExpanded || subscription.id !in collapsedSubscriptionIds)) {
+            if (subscription.enabled && !subscription.hideServers && (!allowCollapseSubscriptions || subscription.keepExpanded || subscription.id !in collapsedSubscriptionIds)) {
                 items(nodes, key = { "n-${it.id}" }) { node ->
                     ServerRow(
                         node, node.id == snapshot.selectedNodeId,
@@ -642,6 +772,75 @@ internal fun ServersScreen(
             }
         }
     }
+    if (filterDialogOpen) {
+        AlertDialog(
+            onDismissRequest = { filterDialogOpen = false },
+            title = { Text("Фильтр серверов") },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Протокол", color = Nx.Text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(
+                                "all" to "Все", "vless" to "VLESS", "vmess" to "VMess", "trojan" to "Trojan",
+                                "shadowsocks" to "Shadowsocks", "hysteria2" to "Hysteria2", "tuic" to "TUIC",
+                                "wireguard" to "WireGuard", "anytls" to "AnyTLS", "socks" to "SOCKS", "other" to "Другие"
+                            ).forEach { (key, label) ->
+                                FilterChip(selected = protocolFilter == key, onClick = { protocolFilter = key }, label = { Text(label) })
+                            }
+                        }
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Сортировка", color = Nx.Text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilterChip(selected = sortMode == "none", onClick = { onSortModeChange("none") }, label = { Text("Без сортировки") })
+                            FilterChip(selected = sortMode == "ping", onClick = { onSortModeChange("ping") }, label = { Text("По пингу") })
+                            FilterChip(selected = sortMode == "name", onClick = { onSortModeChange("name") }, label = { Text("По алфавиту") })
+                            FilterChip(selected = sortMode == "default", onClick = { onSortModeChange("default") }, label = { Text("Избранные") })
+                        }
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Задержка", color = Nx.Text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilterChip(selected = pingFilter == "all", onClick = { onPingFilterChange("all") }, label = { Text("Все") })
+                            FilterChip(selected = pingFilter == "fast", onClick = { onPingFilterChange("fast") }, label = { Text("≤100 мс") })
+                            FilterChip(selected = pingFilter == "medium", onClick = { onPingFilterChange("medium") }, label = { Text("101–200 мс") })
+                            FilterChip(selected = pingFilter == "slow", onClick = { onPingFilterChange("slow") }, label = { Text(">200 мс") })
+                            FilterChip(selected = pingFilter == "untested", onClick = { onPingFilterChange("untested") }, label = { Text("Без замера") })
+                        }
+                    }
+                    Text(
+                        "Для TCP отображается время установки соединения. Для UDP проверяется DNS; этот результат не выдаётся за ping.",
+                        color = Nx.Muted,
+                        fontSize = 11.sp
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { filterDialogOpen = false }) { Text("Готово") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    protocolFilter = "all"
+                    onSortModeChange("none")
+                    onPingFilterChange("all")
+                }) { Text("Сбросить") }
+            }
+        )
+    }
+
     editingSubscription?.let { subscription ->
         SubscriptionEditorDialog(
             subscription = subscription,
@@ -710,7 +909,7 @@ private fun ServerRow(
                         Spacer(Modifier.width(6.dp))
                         Icon(Icons.Default.CheckCircle, null, tint = Nx.Violet, modifier = Modifier.size(16.dp))
                     }
-                    if (pingMs != null) {
+                    if (pingMs != null && pingMs > 0L) {
                         Spacer(Modifier.width(6.dp))
                         PingIndicator(pingMs, pingDisplayMode)
                     } else if (isProbing) {

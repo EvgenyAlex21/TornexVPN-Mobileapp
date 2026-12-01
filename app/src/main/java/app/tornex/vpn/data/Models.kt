@@ -37,7 +37,9 @@ data class SubscriptionProfile(
     val showOnHome: Boolean = true,
     val keepExpanded: Boolean = false,
     val customRefreshIntervalMinutes: Int? = null,
-    val supportUrl: String? = null
+    val supportUrl: String? = null,
+    /** Whether nodes from this subscription participate in selection and connection. */
+    val enabled: Boolean = true
 )
 
 data class TrafficRouteRule(
@@ -67,7 +69,6 @@ data class AppSettings(
     val blockedDomains: List<String> = emptyList(),
     val autoReconnect: Boolean = true,
     val bypassLan: Boolean = true,
-    val killSwitchRequested: Boolean = false,
     val autoRefreshSubscriptions: Boolean = false,
     val autoPingServers: Boolean = false,
     val serverSortOrder: String = "default",
@@ -76,7 +77,7 @@ data class AppSettings(
     val autoRefreshOnLaunch: Boolean = false,
     val subscriptionRefreshIntervalMinutes: Int = 1440,
     val notifyOnSubscriptionUpdate: Boolean = false,
-    val subscriptionUserAgent: String = "TornexVPN/0.29.0 Android",
+    val subscriptionUserAgent: String = "TornexVPN/1.0.0 Android",
     val subscriptionRequestTimeoutSeconds: Int = 15,
     val sendHwidInCookie: Boolean = false,
     val pingOnLaunch: Boolean = false,

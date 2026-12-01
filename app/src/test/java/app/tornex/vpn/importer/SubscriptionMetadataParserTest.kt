@@ -30,4 +30,37 @@ class SubscriptionMetadataParserTest {
         assertNull(SubscriptionMetadataParser.parseWebPageUrl("http://provider.example/profile"))
         assertNull(SubscriptionMetadataParser.parseWebPageUrl("https://user:pass@provider.example/profile"))
     }
+    @Test
+    fun derivesSubscriptionNameFromFilenameAndTelegramChannel() {
+        val result = SubscriptionMetadataParser.suggestDisplayName(
+            "https://raw.githubusercontent.com/whoahaow/rjsxrd/refs/heads/main/githubmirror/bypass/bypass-1.txt",
+            "# source: https://t.me/rjsxrd\nconfig data",
+            fallbackIndex = 3
+        )
+
+        assertEquals("bypass-1.txt · t.me/rjsxrd", result)
+    }
+
+    @Test
+    fun usesUrlFilenameWhenNoChannelMetadataExists() {
+        val result = SubscriptionMetadataParser.suggestDisplayName(
+            "https://example.com/subscriptions/private-feed.txt?token=hidden",
+            "vless://example",
+            fallbackIndex = 1
+        )
+
+        assertEquals("private-feed.txt", result)
+    }
+
+    @Test
+    fun usesHostAsNameWhenUrlHasNoFilename() {
+        val result = SubscriptionMetadataParser.suggestDisplayName(
+            "https://example.com/",
+            "",
+            fallbackIndex = 2
+        )
+
+        assertEquals("example.com", result)
+    }
+
 }

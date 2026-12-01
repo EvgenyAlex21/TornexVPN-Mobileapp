@@ -69,6 +69,20 @@ class EndpointProbeTest {
     }
 
     @Test
+    fun successfulSubMillisecondTcpProbeIsRoundedUpToOneMs() {
+        var tick = 0L
+        val result = EndpointProbe.probe(
+            profile = node(),
+            resolver = HostResolver { listOf(address) },
+            connector = TcpConnector { _, _, _ -> },
+            clock = MonotonicClock { tick.also { tick += 100_000L } }
+        ) as EndpointProbeResult.TcpReachable
+
+        assertEquals(1L, result.dnsMillis)
+        assertEquals(1L, result.connectMillis)
+    }
+
+    @Test
     fun invalidPortIsRejectedBeforeDns() {
         var resolved = false
         val result = EndpointProbe.probe(

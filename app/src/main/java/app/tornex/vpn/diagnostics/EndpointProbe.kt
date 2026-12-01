@@ -40,6 +40,12 @@ fun interface MonotonicClock {
     fun nanoTime(): Long
 }
 
+
+data class TunnelHttpProbeResult(
+    val host: String,
+    val elapsedMillis: Long
+)
+
 object EndpointProbe {
     private const val DEFAULT_TIMEOUT_MILLIS = 3_500
     private val udpProtocols = setOf("HYSTERIA2", "TUIC", "WIREGUARD")
@@ -156,8 +162,15 @@ object EndpointProbe {
                 require(status in 200..299) { "HTTP endpoint вернул статус $status" }
                 val body = runCatching { connection.inputStream }.getOrNull()
                 body?.use { stream ->
+                    // A health check needs only a small response sample. Bound the read so
+                    // a custom endpoint cannot make auto-selection download an unbounded body.
                     val buffer = ByteArray(4096)
-                    while (stream.read(buffer) >= 0) Unit
+                    var remainingBytes = 64 * 1024
+                    while (remainingBytes > 0) {
+                        val count = stream.read(buffer, 0, minOf(buffer.size, remainingBytes))
+                        if (count <= 0) break
+                        remainingBytes -= count
+                    }
                 }
                 reusableForKeepAlive = keepAlive
                 best = minOf(best, elapsed)
@@ -168,8 +181,38 @@ object EndpointProbe {
         return best
     }
 
-    private fun elapsedMillis(startNanos: Long, endNanos: Long): Long =
-        ((endNanos - startNanos).coerceAtLeast(0L) / 1_000_000L)
+    fun probeCurrentTunnelHttpWithFallback(
+        urlTexts: List<String>,
+        timeoutMillis: Int = 4_000
+    ): TunnelHttpProbeResult {
+        require(timeoutMillis in 250..30_000) { "Некорректный тайм-аут HTTP-проверки" }
+        val urls = urlTexts.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        require(urls.isNotEmpty()) { "Не задан URL для проверки VPN" }
+        var lastError: Exception? = null
+        for (urlText in urls) {
+            try {
+                val uri = java.net.URI(urlText)
+                val elapsed = probeCurrentTunnelHttp(
+                    urlText = urlText,
+                    method = "GET",
+                    timeoutMillis = timeoutMillis,
+                    repeats = 1,
+                    keepAlive = false
+                )
+                return TunnelHttpProbeResult(uri.host.orEmpty(), elapsed.coerceAtLeast(1L))
+            } catch (error: Exception) {
+                lastError = error
+            }
+        }
+        throw IllegalStateException(lastError?.message ?: "Нет HTTPS-ответа через VPN")
+    }
+
+    private fun elapsedMillis(startNanos: Long, endNanos: Long): Long {
+        val elapsedNanos = (endNanos - startNanos).coerceAtLeast(0L)
+        if (elapsedNanos == 0L) return 1L
+        // Round up: a successful sub-millisecond operation must never appear as 0 ms.
+        return ((elapsedNanos + 999_999L) / 1_000_000L).coerceAtLeast(1L)
+    }
 }
 
 fun EndpointProbeResult.latencyMillisOrNull(): Long? = when (this) {
@@ -179,8 +222,8 @@ fun EndpointProbeResult.latencyMillisOrNull(): Long? = when (this) {
 }
 
 fun EndpointProbeResult.toUiText(): String = when (this) {
-    is EndpointProbeResult.TcpReachable -> "TCP ${connectMillis} мс · DNS ${dnsMillis} мс · $resolvedAddress"
-    is EndpointProbeResult.DnsResolved -> "DNS ${dnsMillis} мс · $resolvedAddress · UDP-порт не проверен"
+    is EndpointProbeResult.TcpReachable -> "Порт сервера: TCP ${connectMillis} мс · DNS ${dnsMillis} мс · $resolvedAddress (авторизация ещё не проверена)"
+    is EndpointProbeResult.DnsResolved -> "Только DNS ${dnsMillis} мс · $resolvedAddress · UDP-порт и работа VPN не проверены"
     is EndpointProbeResult.IcmpReachable -> "ICMP/system ${elapsedMillis} мс · $resolvedAddress · Android fallback возможен"
     is EndpointProbeResult.Failed -> "Ошибка: $reason"
 }
