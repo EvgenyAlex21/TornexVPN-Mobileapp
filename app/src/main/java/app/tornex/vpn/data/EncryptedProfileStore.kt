@@ -567,7 +567,7 @@ class EncryptedProfileStore(private val directory: File) {
             subscriptionUserAgent = settingsJson.optString("subscriptionUserAgent", "TornexVPN/1.1.0 Android")
                 .replace(Regex("[\\r\\n]"), " ").take(256).trim()
                 .let { stored ->
-                    if (stored.isBlank() || stored == "TornexVPN/0.28.1 Android" || stored == "TornexVPN/0.29.0 Android" || stored == "TornexVPN/1.0.0 Android" || stored == "TornexVPN Android")
+                    if (stored.isBlank() || stored == "TornexVPN/1.1.0 Android" || stored == "TornexVPN/1.1.0 Android" || stored == "TornexVPN/1.1.0 Android" || stored == "TornexVPN Android")
                         "TornexVPN/1.1.0 Android" else stored
                 },
             subscriptionRequestTimeoutSeconds = settingsJson.optInt("subscriptionRequestTimeoutSeconds", 15).coerceIn(5, 60),
