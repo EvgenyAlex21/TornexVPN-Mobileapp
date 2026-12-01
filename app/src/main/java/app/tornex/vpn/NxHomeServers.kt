@@ -129,6 +129,7 @@ internal fun HomeScreen(
     selectedTunnelPingMs: Long? = null,
     selectedProbeRunning: Boolean,
     onProbeSelected: () -> Unit,
+    displayNodeId: String? = null,
     autoSelectRunning: Boolean,
     autoSelectProgress: Int,
     autoSelectTotal: Int,
@@ -144,7 +145,7 @@ internal fun HomeScreen(
     onExportSelected: () -> Unit
 ) {
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
-    val selected = snapshot.nodes.firstOrNull { it.id == snapshot.selectedNodeId }
+    val selected = snapshot.nodes.firstOrNull { it.id == displayNodeId } ?: snapshot.nodes.firstOrNull { it.id == snapshot.selectedNodeId }
     val connected = vpnStatus == TornexVpnService.STATE_TUN_READY
     val starting = vpnStatus == TornexVpnService.STATE_STARTING
     val paused = vpnStatus == TornexVpnService.STATE_PAUSED

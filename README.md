@@ -48,7 +48,7 @@ Tornex — именно клиент, а не VPN-провайдер: прило
 
 | Параметр | Значение |
 |---|---|
-| Версия Android-пакета в Gradle | `1.1.0` (`versionCode = 2`) |
+| Версия Android-пакета в Gradle | `1.1.1` (`versionCode = 3`) |
 | `minSdk` | 26 (Android 8.0) |
 | `compileSdk` / `targetSdk` | 36 / 36 |
 | ABI нативного ядра в текущей конфигурации | `arm64-v8a` |

@@ -78,7 +78,7 @@ data class AppSettings(
     val autoRefreshOnLaunch: Boolean = false,
     val subscriptionRefreshIntervalMinutes: Int = 1440,
     val notifyOnSubscriptionUpdate: Boolean = false,
-    val subscriptionUserAgent: String = "TornexVPN/1.1.0 Android",
+    val subscriptionUserAgent: String = "TornexVPN/1.1.1 Android",
     val subscriptionRequestTimeoutSeconds: Int = 15,
     val sendHwidInCookie: Boolean = false,
     val pingOnLaunch: Boolean = false,

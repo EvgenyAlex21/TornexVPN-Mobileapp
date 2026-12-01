@@ -27,7 +27,7 @@ object SubscriptionFetcher {
     fun fetchWithMetadata(
         urlText: String,
         allowInsecureTls: Boolean = false,
-        userAgent: String = "TornexVPN/1.1.0 Android",
+        userAgent: String = "TornexVPN/1.1.1 Android",
         hwidCookie: String? = null,
         timeoutSeconds: Int = 15
     ): FetchedSubscription {

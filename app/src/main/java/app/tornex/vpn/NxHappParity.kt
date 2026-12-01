@@ -44,7 +44,8 @@ internal fun PingSettingsPage(
 ) {
     var timeoutText by remember(settings.pingTimeoutSeconds) { mutableStateOf(settings.pingTimeoutSeconds.toString()) }
     var urlText by remember(settings.pingTestUrl) { mutableStateOf(settings.pingTestUrl) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var timeoutError by remember { mutableStateOf<String?>(null) }
+    var urlError by remember { mutableStateOf<String?>(null) }
     Column(
         verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 136.dp)
@@ -74,31 +75,32 @@ internal fun PingSettingsPage(
             Text("Тайм-аут ping, секунд", color = Nx.Text, fontWeight = FontWeight.SemiBold)
             OutlinedTextField(
                 value = timeoutText,
-                onValueChange = { timeoutText = it.filter(Char::isDigit).take(2); error = null },
+                onValueChange = { timeoutText = it.filter(Char::isDigit).take(2); timeoutError = null },
                 modifier = Modifier.fillMaxWidth(), singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 label = { Text("3–30 секунд") }, colors = nxFieldColors()
             )
             NxPrimaryButton("Сохранить тайм-аут", {
                 val seconds = timeoutText.toIntOrNull()
-                if (seconds == null || seconds !in 3..30) error = "Введите значение от 3 до 30 секунд"
-                else { onSettingsChange(settings.copy(pingTimeoutSeconds = seconds)); error = null }
+                if (seconds == null || seconds !in 3..30) timeoutError = "Введите значение от 3 до 30 секунд"
+                else { onSettingsChange(settings.copy(pingTimeoutSeconds = seconds)); timeoutError = null }
             }, Modifier.fillMaxWidth())
-            error?.let { Text(it, color = Nx.Red, fontSize = 11.sp) }
+            timeoutError?.let { Text(it, color = Nx.Red, fontSize = 11.sp) }
         }
         NxCard {
             Text("URL теста (HTTPS)", color = Nx.Text, fontWeight = FontWeight.SemiBold)
             OutlinedTextField(
-                value = urlText, onValueChange = { urlText = it.take(2048); error = null },
+                value = urlText, onValueChange = { urlText = it.take(2048); urlError = null },
                 modifier = Modifier.fillMaxWidth(), singleLine = true,
                 label = { Text("https://www.gstatic.com/generate_204") }, colors = nxFieldColors()
             )
             NxPrimaryButton("Сохранить URL", {
                 val uri = runCatching { URI(urlText.trim()) }.getOrNull()
                 if (uri?.scheme.equals("https", true) && !uri?.host.isNullOrBlank() && uri?.userInfo == null) {
-                    onSettingsChange(settings.copy(pingTestUrl = urlText.trim())); error = null
-                } else error = "Укажите корректный HTTPS URL без логина и пароля"
+                    onSettingsChange(settings.copy(pingTestUrl = uri.toASCIIString())); urlError = null
+                } else urlError = "Укажите корректный HTTPS URL без логина и пароля"
             }, Modifier.fillMaxWidth())
+            urlError?.let { Text(it, color = Nx.Red, fontSize = 11.sp) }
         }
         NxCard {
             Text("Сортировка списка серверов", color = Nx.Text, fontWeight = FontWeight.SemiBold)

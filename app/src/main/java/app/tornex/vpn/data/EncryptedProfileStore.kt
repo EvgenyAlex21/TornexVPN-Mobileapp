@@ -564,11 +564,11 @@ class EncryptedProfileStore(private val directory: File) {
             autoRefreshOnLaunch = settingsJson.optBoolean("autoRefreshOnLaunch", false),
             subscriptionRefreshIntervalMinutes = settingsJson.optInt("subscriptionRefreshIntervalMinutes", 1440).coerceIn(30, 43800),
             notifyOnSubscriptionUpdate = settingsJson.optBoolean("notifyOnSubscriptionUpdate", false),
-            subscriptionUserAgent = settingsJson.optString("subscriptionUserAgent", "TornexVPN/1.1.0 Android")
+            subscriptionUserAgent = settingsJson.optString("subscriptionUserAgent", "TornexVPN/1.1.1 Android")
                 .replace(Regex("[\\r\\n]"), " ").take(256).trim()
                 .let { stored ->
-                    if (stored.isBlank() || stored == "TornexVPN/1.1.0 Android" || stored == "TornexVPN/1.1.0 Android" || stored == "TornexVPN/1.1.0 Android" || stored == "TornexVPN Android")
-                        "TornexVPN/1.1.0 Android" else stored
+                    if (stored.isBlank() || stored == "TornexVPN/1.1.1 Android" || stored == "TornexVPN/1.1.1 Android" || stored == "TornexVPN/1.1.1 Android" || stored == "TornexVPN Android")
+                        "TornexVPN/1.1.1 Android" else stored
                 },
             subscriptionRequestTimeoutSeconds = settingsJson.optInt("subscriptionRequestTimeoutSeconds", 15).coerceIn(5, 60),
             sendHwidInCookie = settingsJson.optBoolean("sendHwidInCookie", false),

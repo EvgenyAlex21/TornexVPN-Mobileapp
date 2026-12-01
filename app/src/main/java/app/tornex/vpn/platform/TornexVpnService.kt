@@ -83,7 +83,7 @@ class TornexVpnService : VpnService() {
                 getSharedPreferences(PREFERENCES, MODE_PRIVATE).edit().putBoolean(PREF_PAUSED, false).apply()
                 activeAttemptId = null
                 cancelPendingReconnect(clearSavedConfig = true)
-                worker.execute { stopEngine(STATE_DISCONNECTED, "VPN отключён пользователем", stopService = true) }
+                worker.execute { stopEngine(STATE_DISCONNECTED, "VPN отключён пользователем", stopService = true, stopStartId = startId) }
                 return START_NOT_STICKY
             }
             ACTION_PAUSE_TOGGLE -> {
@@ -517,7 +517,7 @@ class TornexVpnService : VpnService() {
         }
     }
 
-    private fun stopEngine(state: String, message: String, stopService: Boolean) {
+    private fun stopEngine(state: String, message: String, stopService: Boolean, stopStartId: Int? = null) {
         val attemptId = activeAttemptId
         activeAttemptId = null 
         val stopAttemptId = if (state == STATE_DISCONNECTED) connectionLifecycle.beginStop() else null
@@ -537,8 +537,11 @@ class TornexVpnService : VpnService() {
         }
         sendState(state, message)
         if (stopService) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            val shouldStop = if (stopStartId != null) stopSelfResult(stopStartId) else true
+            if (shouldStop) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                if (stopStartId == null) stopSelf()
+            }
         }
     }
 
