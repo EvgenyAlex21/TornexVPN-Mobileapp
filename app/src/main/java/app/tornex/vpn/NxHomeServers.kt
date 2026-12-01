@@ -51,6 +51,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Switch
@@ -111,6 +112,7 @@ internal fun HomeScreen(
     traffic: TrafficUiState,
     probeSummary: String?,
     selectedPingMs: Long?,
+    selectedTunnelPingMs: Long? = null,
     selectedProbeRunning: Boolean,
     onProbeSelected: () -> Unit,
     autoSelectRunning: Boolean,
@@ -214,7 +216,7 @@ internal fun HomeScreen(
                             )
                             Text(selected.endpointLabel(), fontSize = 12.sp, color = Nx.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        if (connected && latencyMs != null && latencyMs > 0L) NxPill("$latencyMs мс", Nx.Green)
+                        if (connected && latencyMs != null && latencyMs > 0L) NxPill("VPN $latencyMs мс", Nx.Green)
                         Icon(Icons.Default.ChevronRight, null, tint = Nx.Muted)
                     }
                     Row(
@@ -225,10 +227,14 @@ internal fun HomeScreen(
                         TextButton(onClick = onProbeSelected, enabled = !selectedProbeRunning) {
                             Text(if (selectedProbeRunning) "Проверка…" else "Проверить", color = Nx.Cyan, fontWeight = FontWeight.SemiBold)
                         }
-                        if (selectedPingMs != null && selectedPingMs > 0L) NxPill("${selectedPingMs} мс", Nx.Green)
+                        if (selectedPingMs != null && selectedPingMs > 0L) NxPill("Узел ${selectedPingMs} мс", Nx.Green)
+                        if (selectedTunnelPingMs != null && selectedTunnelPingMs > 0L) NxPill("Через VPN ${selectedTunnelPingMs} мс", Nx.Cyan)
                         if (!probeSummary.isNullOrBlank()) {
                             Text(probeSummary, color = Nx.Muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                         }
+                    }
+                    if (selectedPingMs != null || selectedTunnelPingMs != null) {
+                        Text("Узел — TCP/ICMP до адреса сервера; «Через VPN» — полный HTTPS-запрос через активный туннель.", color = Nx.Muted, fontSize = 9.sp)
                     }
                     if (connected && latencyMs == null) {
                         Text("Задержка через активный VPN ещё не измерена", fontSize = 10.sp, color = Nx.Muted)
@@ -263,6 +269,9 @@ internal fun HomeScreen(
                         if (subscription.pinned) NxPill("ЗАКРЕПЛЕНО", Nx.Violet)
                     }
                     SubscriptionUsageDetails(subscription.usage, subscription.webPageUrl, compact = true)
+                    if (subscription.description.isNotBlank()) {
+                        Text(subscription.description, color = Nx.Text, fontSize = 11.sp, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
+                    }
                     subscription.supportUrl?.let { url ->
                         Text("Страница поддержки: $url", color = Nx.Cyan, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
                     }
@@ -407,6 +416,7 @@ internal fun ServersScreen(
     onQueryChange: (String) -> Unit,
     onSelect: (NodeProfile) -> Unit,
     onFavorite: (NodeProfile) -> Unit,
+    onRename: (NodeProfile, String) -> Unit = { _, _ -> },
     onDelete: (NodeProfile) -> Unit,
     probingNodeIds: Set<String>,
     isProbingAll: Boolean,
@@ -481,7 +491,7 @@ internal fun ServersScreen(
         if (sortMode == "none") nodes else nodes.sortedWith(order)
     val sections = snapshot.subscriptions.sortedByDescending { it.pinned }.mapNotNull { sub ->
         val list = applyNodeSort(filtered.filter { node -> node.id in sub.nodeIds || node.subscriptionId == sub.id })
-        if (list.isEmpty() && sub.enabled && sub.id != focusSubscriptionId) null else sub to list
+        if (list.isEmpty() && sub.enabled && !sub.hideServers && sub.id != focusSubscriptionId) null else sub to list
     }
     val linkedNodeIds = snapshot.subscriptions.flatMapTo(HashSet()) { it.nodeIds }
     val knownSubscriptionIds = snapshot.subscriptions.map { it.id }.toSet()
@@ -492,6 +502,26 @@ internal fun ServersScreen(
     var managementMenuExpanded by remember { mutableStateOf(false) }
     var subscriptionMenuId by remember { mutableStateOf<String?>(null) }
     var collapsedSubscriptionIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val selectedNode = snapshot.nodes.firstOrNull { it.id == snapshot.selectedNodeId }
+    val selectedSubscription = selectedNode?.let { selected ->
+        snapshot.subscriptions.firstOrNull { it.id == selected.subscriptionId || selected.id in it.nodeIds }
+    }
+    val selectedHiddenBySubscription = selectedSubscription?.let { !it.enabled || it.hideServers } == true
+    val selectedCollapsedBySubscription = selectedSubscription?.let { subscription ->
+        subscription.enabled && !subscription.hideServers && allowCollapseSubscriptions &&
+            !subscription.keepExpanded && subscription.id in collapsedSubscriptionIds
+    } == true
+    val selectedOutsideReasons = selectedNode?.let { selected ->
+        buildList {
+            if (queryFiltered.none { it.id == selected.id }) add("поиска")
+            if (networkFiltered.none { it.id == selected.id }) add("фильтра сети")
+            if (protocolFiltered.none { it.id == selected.id }) add("фильтра протокола")
+            if (filtered.none { it.id == selected.id }) add("фильтра задержки")
+            if (selectedHiddenBySubscription) add("отключённой или скрытой подписки")
+            if (selectedCollapsedBySubscription) add("свёрнутой подписки")
+        }
+    }.orEmpty()
+    val selectedOutsideFilters = selectedNode?.takeIf { selectedOutsideReasons.isNotEmpty() }
     var editingSubscription by remember { mutableStateOf<SubscriptionProfile?>(null) }
     var filterDialogOpen by remember { mutableStateOf(false) }
     var highlightedSubscriptionId by remember { mutableStateOf<String?>(null) }
@@ -501,7 +531,7 @@ internal fun ServersScreen(
         val targetId = focusSubscriptionId ?: return@LaunchedEffect
         val targetSection = sections.indexOfFirst { it.first.id == targetId }
         if (targetSection >= 0) {
-            var targetIndex = 5 + if (filtered.isEmpty()) 1 else 0
+            var targetIndex = 5 + (if (filtered.isEmpty()) 1 else 0) + (if (selectedOutsideFilters != null) 1 else 0)
             for (index in 0 until targetSection) {
                 val (previousSubscription, previousNodes) = sections[index]
                 val previousExpanded = previousSubscription.enabled && !previousSubscription.hideServers &&
@@ -609,6 +639,26 @@ internal fun ServersScreen(
                 }
             }
         }
+        selectedOutsideFilters?.let { selectedNode ->
+            item(key = "selected-outside-filters-${selectedNode.id}") {
+                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    NxCard(borderColor = Nx.Cyan.copy(alpha = 0.55f), container = Nx.Cyan.copy(alpha = 0.07f), padding = 12) {
+                        Text("Выбранный сервер не попал в основную выдачу", color = Nx.Cyan, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                        Text(
+                            "Причина: ${selectedOutsideReasons.joinToString(", ")}. Сервер показан отдельно; фильтры, сортировка и основной список не сбрасываются.",
+                            color = Nx.Muted,
+                            fontSize = 10.sp
+                        )
+                    }
+                    ServerRow(
+                        selectedNode, true,
+                        { onSelect(selectedNode) }, { onFavorite(selectedNode) }, { newName -> onRename(selectedNode, newName) }, { onDelete(selectedNode) },
+                        selectedNode.id in probingNodeIds, isProbingAll || probingNodeIds.isNotEmpty(), probeResults[selectedNode.id], pingMsByNode[selectedNode.id], pingDisplayMode,
+                        { onProbe(selectedNode) }, { onQr(selectedNode) }, settingsScrollLongNames
+                    )
+                }
+            }
+        }
         if (filtered.isEmpty()) {
             item {
                 Column(Modifier.fillMaxWidth().padding(top = 48.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -616,13 +666,17 @@ internal fun ServersScreen(
                     Text(
                         when {
                             snapshot.nodes.isEmpty() -> "Серверов ещё нет"
+                            selectedOutsideFilters != null -> "Остальные серверы не соответствуют фильтрам"
                             queryFiltered.isEmpty() -> "Ничего не найдено"
                             networkFiltered.isEmpty() -> "Нет конфигураций для текущей сети ($currentNetworkType)"
                             else -> "Нет серверов с таким результатом ping"
                         },
                         fontWeight = FontWeight.SemiBold, color = Nx.Text
                     )
-                    Text("VLESS, VMess, Trojan, Shadowsocks, Hysteria2, TUIC, AnyTLS, SOCKS и WireGuard .conf", color = Nx.Muted, fontSize = 12.sp)
+                    Text(
+                        if (selectedOutsideFilters != null) "Выбранный сервер показан отдельно выше. Измените поиск или фильтр, чтобы увидеть остальные." else "VLESS, VMess, Trojan, Shadowsocks, Hysteria2, TUIC, AnyTLS, SOCKS и WireGuard .conf",
+                        color = Nx.Muted, fontSize = 12.sp
+                    )
                 }
             }
         }
@@ -648,20 +702,25 @@ internal fun ServersScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            if (allowCollapseSubscriptions && subscription.enabled && !subscription.hideServers) {
+                            if ((subscription.enabled && allowCollapseSubscriptions && !subscription.keepExpanded) || subscription.hideServers) {
                                 TextButton(
                                     onClick = {
-                                        collapsedSubscriptionIds = if (subscription.id in collapsedSubscriptionIds) {
-                                            collapsedSubscriptionIds - subscription.id
+                                        if (subscription.hideServers) {
+                                            collapsedSubscriptionIds = collapsedSubscriptionIds - subscription.id
+                                            onUpdateSubscription(subscription.copy(hideServers = false))
                                         } else {
-                                            collapsedSubscriptionIds + subscription.id
+                                            collapsedSubscriptionIds = if (subscription.id in collapsedSubscriptionIds) {
+                                                collapsedSubscriptionIds - subscription.id
+                                            } else {
+                                                collapsedSubscriptionIds + subscription.id
+                                            }
                                         }
                                     },
                                     modifier = Modifier.size(26.dp),
                                     contentPadding = PaddingValues(0.dp)
                                 ) {
                                     Text(
-                                        if (subscription.id in collapsedSubscriptionIds) "›" else "⌄",
+                                        if (subscription.hideServers || subscription.id in collapsedSubscriptionIds) "›" else "⌄",
                                         color = Nx.Muted,
                                         fontSize = 20.sp,
                                         fontWeight = FontWeight.Bold
@@ -724,7 +783,7 @@ internal fun ServersScreen(
                             IconButton(
                                 onClick = { onPingSubscription(subscription) },
                                 modifier = Modifier.size(30.dp),
-                                enabled = subscription.enabled && allSubscriptionNodes.isNotEmpty() && activeChecks == 0 && !isProbingAll
+                                enabled = subscription.enabled && allSubscriptionNodes.isNotEmpty() && activeChecks == 0 && !isProbingAll && probingNodeIds.isEmpty()
                             ) {
                                 Icon(Icons.Default.Speed, contentDescription = "Проверить серверы подписки: $completedChecks из ${allSubscriptionNodes.size}", tint = Nx.Cyan, modifier = Modifier.size(19.dp))
                             }
@@ -734,11 +793,15 @@ internal fun ServersScreen(
                                 }
                                 DropdownMenu(expanded = subscriptionMenuId == subscription.id, onDismissRequest = { subscriptionMenuId = null }) {
                                     DropdownMenuItem(text = { Text("Обновить подписку") }, onClick = { subscriptionMenuId = null; onRefreshSubscription(subscription) })
-                                    DropdownMenuItem(text = { Text("Проверить серверы · ${completedChecks}/${allSubscriptionNodes.size}") }, enabled = subscription.enabled, onClick = { subscriptionMenuId = null; onPingSubscription(subscription) })
+                                    DropdownMenuItem(text = { Text("Проверить серверы · ${completedChecks}/${allSubscriptionNodes.size}") }, enabled = subscription.enabled && !isProbingAll && probingNodeIds.isEmpty(), onClick = { subscriptionMenuId = null; onPingSubscription(subscription) })
                                     DropdownMenuItem(text = { Text("Редактировать") }, onClick = { subscriptionMenuId = null; editingSubscription = subscription })
                                     DropdownMenuItem(text = { Text(if (subscription.enabled) "Отключить подписку" else "Включить подписку") }, onClick = { subscriptionMenuId = null; onUpdateSubscription(subscription.copy(enabled = !subscription.enabled)) })
                                     DropdownMenuItem(text = { Text(if (subscription.pinned) "Открепить" else "Закрепить") }, onClick = { subscriptionMenuId = null; onUpdateSubscription(subscription.copy(pinned = !subscription.pinned)) })
-                                    DropdownMenuItem(text = { Text(if (subscription.hideServers) "Показать серверы" else "Скрыть серверы") }, onClick = { subscriptionMenuId = null; onUpdateSubscription(subscription.copy(hideServers = !subscription.hideServers)) })
+                                    DropdownMenuItem(text = { Text(if (subscription.hideServers) "Показать серверы" else "Скрыть серверы") }, onClick = {
+                                        subscriptionMenuId = null
+                                        if (subscription.hideServers) collapsedSubscriptionIds = collapsedSubscriptionIds - subscription.id
+                                        onUpdateSubscription(subscription.copy(hideServers = !subscription.hideServers))
+                                    })
                                     DropdownMenuItem(text = { Text(if (subscription.showOnHome) "Скрыть с главной" else "Показывать на главной") }, onClick = { subscriptionMenuId = null; onUpdateSubscription(subscription.copy(showOnHome = !subscription.showOnHome)) })
                                     DropdownMenuItem(text = { Text(if (subscription.keepExpanded) "Разрешить сворачивание" else "Не сворачивать") }, onClick = { subscriptionMenuId = null; onUpdateSubscription(subscription.copy(keepExpanded = !subscription.keepExpanded)) })
                                     DropdownMenuItem(text = { Text("Удалить подписку", color = Nx.Red) }, onClick = { subscriptionMenuId = null; onDeleteSubscription(subscription) })
@@ -770,6 +833,9 @@ internal fun ServersScreen(
                             )
                         }
                         SubscriptionUsageDetails(subscription.usage, subscription.webPageUrl, compact = true)
+                        if (subscription.description.isNotBlank()) {
+                            Text(subscription.description, color = Nx.Text, fontSize = 11.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                        }
                         subscription.supportUrl?.let { support ->
                             Text("Поддержка: $support", color = Nx.Cyan, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
@@ -785,8 +851,8 @@ internal fun ServersScreen(
                 items(nodes, key = { "n-${it.id}" }) { node ->
                     ServerRow(
                         node, node.id == snapshot.selectedNodeId,
-                        { onSelect(node) }, { onFavorite(node) }, { onDelete(node) },
-                        node.id in probingNodeIds, probeResults[node.id], pingMsByNode[node.id], pingDisplayMode,
+                        { onSelect(node) }, { onFavorite(node) }, { newName -> onRename(node, newName) }, { onDelete(node) },
+                        node.id in probingNodeIds, isProbingAll || probingNodeIds.isNotEmpty(), probeResults[node.id], pingMsByNode[node.id], pingDisplayMode,
                         { onProbe(node) }, { onQr(node) }, settingsScrollLongNames
                     )
                 }
@@ -797,8 +863,8 @@ internal fun ServersScreen(
             items(standalone, key = { "n-${it.id}" }) { node ->
                 ServerRow(
                     node, node.id == snapshot.selectedNodeId,
-                    { onSelect(node) }, { onFavorite(node) }, { onDelete(node) },
-                    node.id in probingNodeIds, probeResults[node.id], pingMsByNode[node.id], pingDisplayMode,
+                    { onSelect(node) }, { onFavorite(node) }, { newName -> onRename(node, newName) }, { onDelete(node) },
+                    node.id in probingNodeIds, isProbingAll || probingNodeIds.isNotEmpty(), probeResults[node.id], pingMsByNode[node.id], pingDisplayMode,
                     { onProbe(node) }, { onQr(node) }, settingsScrollLongNames
                 )
             }
@@ -911,8 +977,10 @@ private fun ServerRow(
     selected: Boolean,
     onClick: () -> Unit,
     onFavorite: () -> Unit,
+    onRename: (String) -> Unit,
     onDelete: () -> Unit,
     isProbing: Boolean,
+    probeBusy: Boolean,
     probeSummary: String?,
     pingMs: Long?,
     pingDisplayMode: String,
@@ -921,6 +989,9 @@ private fun ServerRow(
     scrollLongNames: Boolean
 ) {
     var menu by remember { mutableStateOf(false) }
+    var renameDialogOpen by remember { mutableStateOf(false) }
+    var renameValue by remember(node.id) { mutableStateOf(node.name) }
+    var renameError by remember(node.id) { mutableStateOf<String?>(null) }
     NxCard(
         onClick = onClick,
         borderColor = if (selected) Nx.Violet.copy(alpha = 0.75f) else Nx.Line,
@@ -952,9 +1023,9 @@ private fun ServerRow(
                 Text(node.endpointLabel(), fontSize = 11.sp, color = Nx.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (isProbing || probeSummary != null) {
                     Text(
-                        if (isProbing) "Проверяем DNS/TCP…" else probeSummary.orEmpty(),
+                        if (isProbing) "Проверяем узел…" else probeSummary.orEmpty(),
                         fontSize = 10.sp,
-                        color = if (probeSummary?.startsWith("Ошибка:") == true) Nx.Red else Nx.Muted,
+                        color = if (probeSummary?.let { it.contains("Ошибка", true) || it.contains("не выполнена", true) } == true) Nx.Red else Nx.Muted,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(top = 2.dp)
@@ -964,14 +1035,48 @@ private fun ServerRow(
             IconButton(onClick = onFavorite) {
                 Icon(if (node.favorite) Icons.Default.Star else Icons.Default.StarBorder, "Избранное", tint = if (node.favorite) Nx.Amber else Nx.Muted)
             }
+            IconButton(onClick = onProbe, enabled = !probeBusy) {
+                Icon(Icons.Default.Speed, contentDescription = "Проверить задержку узла", tint = if (probeBusy) Nx.Amber else Nx.Cyan)
+            }
             Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "Действия", tint = Nx.Muted) }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    DropdownMenuItem(text = { Text(if (isProbing) "Проверка…" else "Проверить узел") }, enabled = !isProbing, onClick = { menu = false; onProbe() })
+                    DropdownMenuItem(text = { Text(if (isProbing) "Проверка…" else "Проверить узел") }, enabled = !probeBusy, onClick = { menu = false; onProbe() })
+                    DropdownMenuItem(text = { Text("Переименовать") }, onClick = { menu = false; renameValue = node.name; renameError = null; renameDialogOpen = true })
                     DropdownMenuItem(text = { Text("Показать QR") }, onClick = { menu = false; onQr() })
                     DropdownMenuItem(text = { Text("Удалить", color = Nx.Red) }, onClick = { menu = false; onDelete() })
                 }
             }
         }
+    }
+    if (renameDialogOpen) {
+        AlertDialog(
+            onDismissRequest = { renameDialogOpen = false },
+            title = { Text("Переименовать сервер") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = renameValue,
+                        onValueChange = { renameValue = it.take(256); renameError = null },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("Название сервера") },
+                        colors = nxFieldColors()
+                    )
+                    renameError?.let { Text(it, color = Nx.Red, fontSize = 11.sp) }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val normalized = renameValue.trim()
+                    if (normalized.isBlank()) renameError = "Название не может быть пустым"
+                    else {
+                        onRename(normalized)
+                        renameDialogOpen = false
+                    }
+                }) { Text("Сохранить", color = Nx.Violet) }
+            },
+            dismissButton = { TextButton(onClick = { renameDialogOpen = false }) { Text("Отмена", color = Nx.Muted) } }
+        )
     }
 }

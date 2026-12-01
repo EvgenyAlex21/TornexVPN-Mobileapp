@@ -33,6 +33,23 @@ class SnapshotDeltaTest {
     }
 
     @Test
+    fun concurrentSubscriptionRefreshDoesNotDiscardUserDescriptionEdit() {
+        val base = AppSnapshot(
+            subscriptions = listOf(SubscriptionProfile(
+                id = "sub-1", name = "Feed", url = "https://example.com/sub", description = "Old note"
+            ))
+        )
+        val edited = base.copy(subscriptions = base.subscriptions.map { it.copy(description = "Моя заметка") })
+        val latest = base.copy(subscriptions = base.subscriptions.map { it.copy(updatedAt = 1234L, webPageUrl = "https://example.com/account") })
+
+        val result = SnapshotDelta.rebase(base, edited, latest)
+
+        assertEquals("Моя заметка", result.subscriptions.single().description)
+        assertEquals(1234L, result.subscriptions.single().updatedAt)
+        assertEquals("https://example.com/account", result.subscriptions.single().webPageUrl)
+    }
+
+    @Test
     fun userFavoriteEditIsAppliedWithoutDiscardingRefreshedNodeFields() {
         val node = NodeProfile(
             id = "node-1", name = "Old", protocol = "VLESS", host = "old.example",

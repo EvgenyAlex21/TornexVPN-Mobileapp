@@ -15,6 +15,7 @@ import android.content.BroadcastReceiver
 import android.content.IntentFilter
 import android.net.VpnService
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.content.pm.PackageManager
@@ -28,6 +29,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material.icons.filled.Home
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -133,6 +136,8 @@ import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 import app.tornex.vpn.diagnostics.EndpointProbe
+import app.tornex.vpn.diagnostics.HostResolver
+import app.tornex.vpn.diagnostics.TcpConnector
 import app.tornex.vpn.diagnostics.EndpointProbeResult
 import app.tornex.vpn.diagnostics.toUiText
 import app.tornex.vpn.diagnostics.latencyMillisOrNull
@@ -430,6 +435,7 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
     var probeAllProgress by remember { mutableStateOf(0) }
     var probeResults by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var pingMsByNode by remember(context) { mutableStateOf(PingResultStore.load(context)) }
+    var tunnelRttMsByNode by remember(context) { mutableStateOf(PingResultStore.loadTunnel(context)) }
     var lastSubscriptionPingStamp by remember { mutableStateOf<List<Pair<String, Long>>?>(null) }
     var trafficStats by remember { mutableStateOf(TrafficUiState()) }
     var vpnLatencyMs by remember { mutableStateOf<Long?>(null) }
@@ -747,10 +753,9 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
     }
 
     fun tunnelProbeUrls(): List<String> = listOf(
-        // Prefer a small real response body. The configured 204 endpoint remains a
-        // fallback for networks where Cloudflare trace is blocked.
-        "https://www.cloudflare.com/cdn-cgi/trace",
+        // Respect the user's configured HTTPS endpoint first, then use public fallbacks.
         snapshot.settings.pingTestUrl,
+        "https://www.cloudflare.com/cdn-cgi/trace",
         "https://www.gstatic.com/generate_204",
         "https://cp.cloudflare.com/generate_204"
     ).distinct()
@@ -762,44 +767,115 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
     }
 
     fun recordTunnelProbeResult(nodeId: String, result: app.tornex.vpn.diagnostics.TunnelHttpProbeResult) {
+        // Tunnel HTTP round-trip is a different metric from the endpoint connect time.
+        // Keep it separately so it cannot change the Servers list's ping filter or sort order.
         val measuredPing = result.elapsedMillis.coerceAtLeast(1L)
-        pingMsByNode = pingMsByNode + (nodeId to measuredPing)
-        PingResultStore.save(context, pingMsByNode)
-        probeResults = probeResults + (nodeId to "VPN HTTPS GET: ${measuredPing} мс · ответ от ${result.host}")
+        tunnelRttMsByNode = tunnelRttMsByNode + (nodeId to measuredPing)
+        PingResultStore.saveTunnel(context, tunnelRttMsByNode)
+        probeResults = probeResults + (nodeId to "Через VPN: HTTPS ${result.method} ${measuredPing} мс · ответ от ${result.host}")
+    }
+
+    fun physicalNetworkForEndpointProbe(): Network? {
+        val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return null
+        val active = manager.activeNetwork
+        val activeCapabilities = active?.let { manager.getNetworkCapabilities(it) }
+        if (active != null && activeCapabilities?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) != true) return active
+
+        val candidates: List<Triple<Network, Int, Boolean>> = manager.allNetworks.mapNotNull { network ->
+            val capabilities = manager.getNetworkCapabilities(network) ?: return@mapNotNull null
+            if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
+                !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return@mapNotNull null
+            val priority = when {
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> 0
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> 1
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> 2
+                else -> 3
+            }
+            Triple(network, priority, capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED))
+        }
+        return candidates.sortedWith(compareByDescending<Triple<Network, Int, Boolean>> { it.third }.thenBy { it.second })
+            .firstOrNull()?.first
+    }
+
+    fun probeEndpointOnPhysicalNetwork(node: NodeProfile): EndpointProbeResult {
+        val timeout = snapshot.settings.pingTimeoutSeconds * 1_000
+        val network = physicalNetworkForEndpointProbe() ?: run {
+            if (appTrafficUsesVpnNetwork()) {
+                return EndpointProbeResult.Failed("Не удалось определить физическую сеть для проверки узла; результат через VPN не подменяется")
+            }
+            return EndpointProbe.probe(node, timeoutMillis = timeout)
+        }
+        return EndpointProbe.probe(
+            profile = node,
+            timeoutMillis = timeout,
+            resolver = HostResolver { host -> network.getAllByName(host).toList() },
+            connector = TcpConnector { address, port, timeoutMillis ->
+                java.net.Socket().use { socket ->
+                    // Bind before connect so an active VPN does not turn the endpoint RTT
+                    // into a measurement through that same VPN tunnel.
+                    network.bindSocket(socket)
+                    socket.connect(java.net.InetSocketAddress(address, port), timeoutMillis)
+                }
+            }
+        )
     }
 
     fun startEndpointProbe(node: NodeProfile) {
+        // Per-node / speedometer checks always measure the endpoint itself.
+        // TCP sockets are bound to the physical network while VPN is active, keeping
+        // the endpoint connect time separate from the HTTPS round-trip through VPN.
         if (isProbingAll || probingNodeIds.isNotEmpty()) return
         probingNodeIds = probingNodeIds + node.id
         scope.launch {
             try {
-                if (node.id == snapshot.selectedNodeId && vpnStatus == TornexVpnService.STATE_TUN_READY) {
-                    check(appTrafficUsesVpnNetwork()) {
-                        "Android не направляет трафик Tornex через VPN; проверьте настройки маршрутов приложений"
+                val result = withContext(Dispatchers.IO) {
+                    when (snapshot.settings.pingMethod) {
+                        "icmp" -> EndpointProbe.probeIcmp(node, timeoutMillis = snapshot.settings.pingTimeoutSeconds * 1_000)
+                        "proxy_get", "proxy_head" -> throw IllegalStateException("GET/HEAD проверяет активный VPN-туннель. Для узла выберите TCP или ICMP.")
+                        else -> probeEndpointOnPhysicalNetwork(node)
                     }
-                    val result = withContext(Dispatchers.IO) {
-                        EndpointProbe.probeCurrentTunnelHttpWithFallback(
-                            tunnelProbeUrls(),
-                            timeoutMillis = (snapshot.settings.pingTimeoutSeconds * 1_000).coerceIn(1_000, 6_000)
-                        )
-                    }
-                    recordTunnelProbeResult(node.id, result)
-                } else {
-                    val result = withContext(Dispatchers.IO) {
-                        when (snapshot.settings.pingMethod) {
-                            "icmp" -> EndpointProbe.probeIcmp(node, timeoutMillis = snapshot.settings.pingTimeoutSeconds * 1_000)
-                            "proxy_get", "proxy_head" -> throw IllegalStateException("Для проверки отдельного сервера отключите VPN; GET/HEAD проверяет активный туннель")
-                            else -> EndpointProbe.probe(node, timeoutMillis = snapshot.settings.pingTimeoutSeconds * 1_000)
-                        }
-                    }
-                    recordProbeResult(node.id, result)
                 }
+                recordProbeResult(node.id, result)
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                probeResults = probeResults + (node.id to "Ошибка проверки: ${error.message ?: "нет ответа"}")
+                probeResults = probeResults + (node.id to "Ошибка проверки узла: ${error.message ?: "нет ответа"}")
                 pingMsByNode = pingMsByNode - node.id
                 PingResultStore.save(context, pingMsByNode)
+            } finally {
+                probingNodeIds = probingNodeIds - node.id
+            }
+        }
+    }
+
+    fun startSelectedServerCheck(node: NodeProfile) {
+        if (vpnStatus != TornexVpnService.STATE_TUN_READY) {
+            startEndpointProbe(node)
+            return
+        }
+        if (isProbingAll || probingNodeIds.isNotEmpty()) return
+        probingNodeIds = probingNodeIds + node.id
+        scope.launch {
+            try {
+                check(appTrafficUsesVpnNetwork()) {
+                    "Android не направляет трафик Tornex через VPN; проверьте настройки маршрутов приложений"
+                }
+                val method = if (snapshot.settings.pingMethod == "proxy_head") "HEAD" else "GET"
+                val repeats = if (snapshot.settings.pingMode in setOf("double", "keepalive")) 2 else 1
+                val result = withContext(Dispatchers.IO) {
+                    EndpointProbe.probeCurrentTunnelHttpWithFallback(
+                        urlTexts = tunnelProbeUrls(),
+                        timeoutMillis = (snapshot.settings.pingTimeoutSeconds * 1_000).coerceIn(1_000, 6_000),
+                        method = method,
+                        repeats = repeats,
+                        keepAlive = snapshot.settings.pingMode == "keepalive"
+                    )
+                }
+                recordTunnelProbeResult(node.id, result)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                probeResults = probeResults + (node.id to "Проверка через VPN не выполнена: ${error.message ?: "нет HTTPS-ответа"}")
             } finally {
                 probingNodeIds = probingNodeIds - node.id
             }
@@ -827,7 +903,7 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                                     if (snapshot.settings.pingMethod == "icmp") {
                                         EndpointProbe.probeIcmp(node, timeoutMillis = snapshot.settings.pingTimeoutSeconds * 1_000)
                                     } else {
-                                        EndpointProbe.probe(node, timeoutMillis = snapshot.settings.pingTimeoutSeconds * 1_000)
+                                        probeEndpointOnPhysicalNetwork(node)
                                     }
                                 }
                             }
@@ -1152,7 +1228,9 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
 
         fun clearSavedPing(nodeId: String) {
             pingMsByNode = pingMsByNode - nodeId
+            tunnelRttMsByNode = tunnelRttMsByNode - nodeId
             PingResultStore.save(context, pingMsByNode)
+            PingResultStore.saveTunnel(context, tunnelRttMsByNode)
         }
 
         scope.launch {
@@ -1374,6 +1452,20 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
             sub.copy(nodeIds = sub.nodeIds.map { remap[it] ?: it }.filter { it in validIds }.distinct())
         }
         saveSnapshot(snapshot.copy(nodes = nodes, subscriptions = subscriptions, selectedNodeId = snapshot.selectedNodeId?.let { remap[it] ?: it }))
+        fun remapResults(values: Map<String, Long>): Map<String, Long> = buildMap {
+            values.forEach { (oldId, value) ->
+                val newId = remap[oldId] ?: oldId
+                if (newId in validIds && newId !in this) put(newId, value)
+            }
+        }
+        pingMsByNode = remapResults(pingMsByNode)
+        tunnelRttMsByNode = remapResults(tunnelRttMsByNode)
+        probeResults = probeResults.mapNotNull { (oldId, value) ->
+            val newId = remap[oldId] ?: oldId
+            if (newId in validIds) newId to value else null
+        }.toMap()
+        PingResultStore.save(context, pingMsByNode)
+        PingResultStore.saveTunnel(context, tunnelRttMsByNode)
         notifyUser("Удалено дубликатов: ${snapshot.nodes.size - nodes.size}")
     }
 
@@ -1472,8 +1564,10 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
         require(vaultAvailable) { "Хранилище не открыто; удаление заблокировано" }
         commitSnapshot(SubscriptionManager.removeNode(snapshot, node.id))
         pingMsByNode = pingMsByNode - node.id
+        tunnelRttMsByNode = tunnelRttMsByNode - node.id
         probeResults = probeResults - node.id
         PingResultStore.save(context, pingMsByNode)
+        PingResultStore.saveTunnel(context, tunnelRttMsByNode)
     }
 
     suspend fun deleteSubscriptionNow(subscription: SubscriptionProfile) {
@@ -1481,8 +1575,10 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
         val removedIds = snapshot.nodes.filter { it.subscriptionId == subscription.id || it.id in subscription.nodeIds }.map { it.id }.toSet()
         commitSnapshot(SubscriptionManager.removeSubscription(snapshot, subscription.id))
         pingMsByNode = pingMsByNode - removedIds
+        tunnelRttMsByNode = tunnelRttMsByNode - removedIds
         probeResults = probeResults - removedIds
         PingResultStore.save(context, pingMsByNode)
+        PingResultStore.saveTunnel(context, tunnelRttMsByNode)
     }
 
     LaunchedEffect(vpnStatus) {
@@ -1507,7 +1603,9 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                 snapshot = it
                 val validNodeIds = it.nodes.mapTo(HashSet()) { node -> node.id }
                 pingMsByNode = PingResultStore.load(context).filterKeys { nodeId -> nodeId in validNodeIds }
+                tunnelRttMsByNode = PingResultStore.loadTunnel(context).filterKeys { nodeId -> nodeId in validNodeIds }
                 PingResultStore.save(context, pingMsByNode)
+                PingResultStore.saveTunnel(context, tunnelRttMsByNode)
                 vaultAvailable = true
             }
             .onFailure { notifyUser("Хранилище не удалось открыть. Запись заблокирована, данные не сброшены: ${it.message}") }
@@ -1617,19 +1715,7 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
 
     val selectedNodeForProbe = snapshot.nodes.firstOrNull { it.id == snapshot.selectedNodeId }
         ?: snapshot.nodes.firstOrNull()
-    LaunchedEffect(selectedNodeForProbe?.id, activeTab, vpnStatus, isLoaded) {
-        val node = selectedNodeForProbe
-        val shouldProbe = isLoaded && node != null &&
-            (activeTab == Tab.HOME || activeTab == Tab.SERVERS) &&
-            vpnStatus != TornexVpnService.STATE_TUN_READY &&
-            vpnStatus != TornexVpnService.STATE_STARTING
-        if (shouldProbe && node != null) {
-            while (true) {
-                if (!isProbingAll && probingNodeIds.isEmpty()) startEndpointProbe(node)
-                delay(30_000)
-            }
-        }
-    }
+    // Server diagnostics are user-triggered; selecting a server or opening a tab must not start a ping.
 
     LaunchedEffect(initialImportText, isLoaded) {
         if (isLoaded && !initialImportText.isNullOrBlank()) {
@@ -1757,7 +1843,10 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
     }
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     NxBackground(accent = shellAccent) {
-        Box(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
+        Box(
+            modifier = Modifier.fillMaxSize().statusBarsPadding().displayCutoutPadding()
+                .then(if (isLandscape) Modifier.navigationBarsPadding() else Modifier)
+        ) {
             Row(Modifier.fillMaxSize()) {
                 if (isLandscape) {
                     NxSideNav(
@@ -1784,8 +1873,9 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                             traffic = trafficStats,
                             probeSummary = selectedNodeForProbe?.let { probeResults[it.id] },
                             selectedPingMs = selectedNodeForProbe?.let { pingMsByNode[it.id] },
+                            selectedTunnelPingMs = selectedNodeForProbe?.let { tunnelRttMsByNode[it.id] },
                             selectedProbeRunning = selectedNodeForProbe?.id in probingNodeIds,
-                            onProbeSelected = { selectedNodeForProbe?.let { startEndpointProbe(it) } },
+                            onProbeSelected = { selectedNodeForProbe?.let { startSelectedServerCheck(it) } },
                             autoSelectRunning = isAutoSelectingServer,
                             autoSelectProgress = probeAllProgress,
                             autoSelectTotal = autoSelectTotal,
@@ -1832,6 +1922,13 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                             onSelect = { node -> selectNodeAndReconnect(node) },
                             onFavorite = { node ->
                                 saveSnapshot(snapshot.copy(nodes = snapshot.nodes.map { if (it.id == node.id) it.copy(favorite = !it.favorite) else it }))
+                            },
+                            onRename = { node, newName ->
+                                val trimmedName = newName.trim().take(256)
+                                if (trimmedName.isNotBlank()) {
+                                    saveSnapshot(snapshot.copy(nodes = snapshot.nodes.map { if (it.id == node.id) it.copy(name = trimmedName) else it }))
+                                    notifyUser("Сервер переименован: $trimmedName")
+                                }
                             },
                             onDelete = { node ->
                                 if (snapshot.settings.confirmDelete) nodePendingDelete = node
@@ -1900,7 +1997,9 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                                     "availability", "latency" -> startAllEndpointProbes()
                                     "sort_ping" -> saveSnapshot(snapshot.copy(settings = snapshot.settings.copy(serverSortOrder = "ping")))
                                     "clear_tests" -> {
-                                        probeResults = emptyMap(); pingMsByNode = emptyMap()
+                                        probeResults = emptyMap()
+                                        pingMsByNode = emptyMap()
+                                        tunnelRttMsByNode = emptyMap()
                                         PingResultStore.clear(context)
                                         notifyUser("Результаты диагностики очищены")
                                     }
@@ -2282,7 +2381,9 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                     pendingBulkAction = null
                     if (action == "delete_all") {
                         saveSnapshot(AppSnapshot(settings = snapshot.settings))
-                        probeResults = emptyMap(); pingMsByNode = emptyMap()
+                        probeResults = emptyMap()
+                        pingMsByNode = emptyMap()
+                        tunnelRttMsByNode = emptyMap()
                         PingResultStore.clear(context)
                         notifyUser("Все конфигурации и подписки удалены")
                     } else {
@@ -2294,8 +2395,11 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                             .filter { it.nodeIds.isNotEmpty() }
                         val selected = snapshot.selectedNodeId?.takeIf { it !in removedIds } ?: nodes.firstOrNull()?.id
                         saveSnapshot(snapshot.copy(nodes = nodes, subscriptions = subscriptions, selectedNodeId = selected))
-                        probeResults = probeResults - removedIds; pingMsByNode = pingMsByNode - removedIds
+                        probeResults = probeResults - removedIds
+                        pingMsByNode = pingMsByNode - removedIds
+                        tunnelRttMsByNode = tunnelRttMsByNode - removedIds
                         PingResultStore.save(context, pingMsByNode)
+                        PingResultStore.saveTunnel(context, tunnelRttMsByNode)
                         notifyUser("Удалено нерабочих конфигураций: ${removedIds.size}")
                     }
                 }) { Text("Удалить", color = Nx.Red) }

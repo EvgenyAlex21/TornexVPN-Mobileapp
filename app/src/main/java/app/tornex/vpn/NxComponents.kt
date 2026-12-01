@@ -443,9 +443,8 @@ internal fun NxSideNav(
     val hapticClick = rememberNxHapticClick()
     Column(
         modifier = modifier
-            .width(64.dp)
-            .navigationBarsPadding()
-            .padding(start = 6.dp, top = 8.dp, bottom = 8.dp)
+            .width(88.dp)
+            .padding(start = 4.dp, top = 8.dp, bottom = 8.dp)
             .clip(shape)
             .background(Color(0xF2141622))
             .border(1.dp, Nx.Line, shape)
@@ -461,15 +460,23 @@ internal fun NxSideNav(
                     .clip(RoundedCornerShape(18.dp))
                     .background(if (active) Nx.Violet.copy(alpha = 0.18f) else Color.Transparent)
                     .clickable { hapticClick(); onSelect(index) }
-                    .padding(horizontal = 3.dp, vertical = 10.dp),
+                    .padding(horizontal = 2.dp, vertical = 9.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(0.dp)
+                verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Icon(
                     item.icon,
                     contentDescription = item.label,
                     tint = if (active) Nx.Violet else Nx.Muted,
-                    modifier = Modifier.size(24.dp)
+                    modifier = Modifier.size(22.dp)
+                )
+                Text(
+                    item.label,
+                    color = if (active) Nx.Text else Nx.Muted,
+                    fontSize = 9.sp,
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
         }

@@ -29,6 +29,8 @@ object SubscriptionManager {
             val old = if (candidates.isNullOrEmpty()) null else candidates.removeAt(0)
             imported.copy(
                 id = old?.id ?: imported.id,
+                // Keep user-edited display names when the same raw subscription profile refreshes.
+                name = old?.name ?: imported.name,
                 favorite = old?.favorite ?: false,
                 addedAt = old?.addedAt ?: imported.addedAt,
                 subscriptionId = subscriptionId

@@ -43,7 +43,8 @@ fun interface MonotonicClock {
 
 data class TunnelHttpProbeResult(
     val host: String,
-    val elapsedMillis: Long
+    val elapsedMillis: Long,
+    val method: String = "GET"
 )
 
 object EndpointProbe {
@@ -183,7 +184,10 @@ object EndpointProbe {
 
     fun probeCurrentTunnelHttpWithFallback(
         urlTexts: List<String>,
-        timeoutMillis: Int = 4_000
+        timeoutMillis: Int = 4_000,
+        method: String = "GET",
+        repeats: Int = 1,
+        keepAlive: Boolean = false
     ): TunnelHttpProbeResult {
         require(timeoutMillis in 250..30_000) { "Некорректный тайм-аут HTTP-проверки" }
         val urls = urlTexts.map { it.trim() }.filter { it.isNotBlank() }.distinct()
@@ -194,12 +198,12 @@ object EndpointProbe {
                 val uri = java.net.URI(urlText)
                 val elapsed = probeCurrentTunnelHttp(
                     urlText = urlText,
-                    method = "GET",
+                    method = method,
                     timeoutMillis = timeoutMillis,
-                    repeats = 1,
-                    keepAlive = false
+                    repeats = repeats,
+                    keepAlive = keepAlive
                 )
-                return TunnelHttpProbeResult(uri.host.orEmpty(), elapsed.coerceAtLeast(1L))
+                return TunnelHttpProbeResult(uri.host.orEmpty(), elapsed.coerceAtLeast(1L), method)
             } catch (error: Exception) {
                 lastError = error
             }

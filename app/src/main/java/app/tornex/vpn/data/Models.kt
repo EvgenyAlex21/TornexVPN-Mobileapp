@@ -38,6 +38,8 @@ data class SubscriptionProfile(
     val keepExpanded: Boolean = false,
     val customRefreshIntervalMinutes: Int? = null,
     val supportUrl: String? = null,
+    /** User-editable note shown below the subscription card. */
+    val description: String = "",
     /** Whether nodes from this subscription participate in selection and connection. */
     val enabled: Boolean = true
 )

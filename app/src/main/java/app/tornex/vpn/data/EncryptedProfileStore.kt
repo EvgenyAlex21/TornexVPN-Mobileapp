@@ -160,6 +160,7 @@ class EncryptedProfileStore(private val directory: File) {
             require(subscription.id.isNotBlank() && subscription.id.length <= 128) { "Некорректный ID подписки" }
             require(subscription.name.isNotBlank() && subscription.name.length <= 256) { "Название подписки должно содержать от 1 до 256 символов" }
             require(subscription.url.length <= 2048) { "URL подписки слишком длинный" }
+            require(subscription.description.length <= 1000) { "Описание подписки слишком длинное" }
             val uri = runCatching { java.net.URI(subscription.url) }.getOrNull()
             require(uri != null && uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrBlank()) {
                 "Подписки в хранилище должны использовать корректный HTTPS URL"
@@ -336,6 +337,7 @@ class EncryptedProfileStore(private val directory: File) {
             put("keepExpanded", subscription.keepExpanded)
             subscription.customRefreshIntervalMinutes?.let { put("customRefreshIntervalMinutes", it) }
             subscription.supportUrl?.let { put("supportUrl", it) }
+            if (subscription.description.isNotBlank()) put("description", subscription.description)
             })
         }
         val settings = JSONObject().apply {
@@ -531,7 +533,8 @@ class EncryptedProfileStore(private val directory: File) {
                 supportUrl = item.optString("supportUrl").takeIf { value ->
                     val supportUri = runCatching { java.net.URI(value) }.getOrNull()
                     value.isNotBlank() && value != "null" && value.length <= 2048 && supportUri?.scheme.equals("https", true) && !supportUri?.host.isNullOrBlank() && supportUri?.userInfo == null
-                }
+                },
+                description = item.optString("description").take(1000)
             )
         }
         val settingsJson = root.optJSONObject("settings") ?: JSONObject()

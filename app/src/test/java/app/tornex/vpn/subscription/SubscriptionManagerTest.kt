@@ -34,6 +34,24 @@ class SubscriptionManagerTest {
     }
 
     @Test
+    fun refreshPreservesUserRenamedServerName() {
+        val renamed = NodeProfile(
+            id = "node", name = "Мой сервер", protocol = "VLESS", host = "edge.test",
+            port = 443, rawConfig = "same-link", subscriptionId = "sub"
+        )
+        val subscription = SubscriptionProfile(
+            id = "sub", name = "Feed", url = "https://example.test/sub", nodeIds = listOf("node")
+        )
+        val refreshed = SubscriptionManager.mergeRefresh(
+            AppSnapshot(nodes = listOf(renamed), subscriptions = listOf(subscription)),
+            "sub",
+            listOf(renamed.copy(name = "Provider label"))
+        )
+
+        assertEquals("Мой сервер", refreshed.nodes.single().name)
+    }
+
+    @Test
     fun refreshFallsBackWhenSelectedNodeDisappears() {
         val old = NodeProfile(id = "old", name = "Old", protocol = "VLESS", host = "old.test", port = 443, rawConfig = "old-link", subscriptionId = "sub")
         val next = NodeProfile(id = "new", name = "New", protocol = "VLESS", host = "new.test", port = 443, rawConfig = "new-link")

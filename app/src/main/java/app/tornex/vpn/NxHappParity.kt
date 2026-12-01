@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
@@ -212,15 +213,29 @@ internal fun SubscriptionEditorDialog(
     var hideServers by remember(subscription.id) { mutableStateOf(subscription.hideServers) }
     var allowInsecureTls by remember(subscription.id) { mutableStateOf(subscription.allowInsecureTls) }
     var sendHwidCookie by remember(subscription.id) { mutableStateOf(subscription.sendHwidCookie) }
+    var description by remember(subscription.id) { mutableStateOf(subscription.description) }
     var error by remember(subscription.id) { mutableStateOf<String?>(null) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Редактирование подписки") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            Column(
+                modifier = Modifier.fillMaxWidth().heightIn(max = 440.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(9.dp)
+            ) {
                 Text("Общие", color = Nx.Violet, fontWeight = FontWeight.SemiBold)
                 OutlinedTextField(name, { name = it.take(256); error = null }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Название") }, colors = nxFieldColors())
                 OutlinedTextField(url, { url = it.take(2048); error = null }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("HTTPS URL") }, colors = nxFieldColors())
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it.take(1000) },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 2,
+                    maxLines = 4,
+                    label = { Text("Описание / примечание") },
+                    placeholder = { Text("Например: срок действия, ID, статус или заметка") },
+                    colors = nxFieldColors()
+                )
                 Text("Опции", color = Nx.Violet, fontWeight = FontWeight.SemiBold)
                 NxSwitchRow("Закрепить подписку", "Показывать выше остальных подписок.", pinned, { pinned = it })
                 NxSwitchRow("Скрывать серверы", "Свернуть серверы этой подписки в списке.", hideServers, { hideServers = it })
@@ -237,7 +252,7 @@ internal fun SubscriptionEditorDialog(
                 val uri = runCatching { URI(trimmedUrl) }.getOrNull()
                 if (trimmedName.isBlank()) error = "Введите название подписки"
                 else if (uri?.scheme.equals("https", true).not() || uri?.host.isNullOrBlank() || uri?.userInfo != null) error = "Подписка должна использовать корректный HTTPS URL без встроенных учётных данных"
-                else onSave(subscription.copy(name = trimmedName, url = trimmedUrl, pinned = pinned, hideServers = hideServers, allowInsecureTls = allowInsecureTls, sendHwidCookie = sendHwidCookie))
+                else onSave(subscription.copy(name = trimmedName, url = trimmedUrl, description = description.trim(), pinned = pinned, hideServers = hideServers, allowInsecureTls = allowInsecureTls, sendHwidCookie = sendHwidCookie))
             }) { Text("Сохранить", color = Nx.Violet) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена", color = Nx.Muted) } }

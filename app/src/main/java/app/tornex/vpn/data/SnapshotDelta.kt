@@ -98,6 +98,7 @@ object SnapshotDelta {
                     keepExpanded = if (value.keepExpanded != original.keepExpanded) value.keepExpanded else current.keepExpanded,
                     customRefreshIntervalMinutes = if (value.customRefreshIntervalMinutes != original.customRefreshIntervalMinutes) value.customRefreshIntervalMinutes else current.customRefreshIntervalMinutes,
                     supportUrl = if (value.supportUrl != original.supportUrl) value.supportUrl else current.supportUrl,
+                    description = if (value.description != original.description) value.description else current.description,
                     enabled = if (value.enabled != original.enabled) value.enabled else current.enabled
                 )
                 if (index >= 0) result[index] = merged else result += merged
