@@ -38,6 +38,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -78,6 +79,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -105,6 +107,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -170,6 +173,17 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.first
 import java.io.InputStream
 import java.util.UUID
+
+private fun currentNotificationPermissionState(context: Context): Boolean {
+    val runtimePermissionGranted = Build.VERSION.SDK_INT < 33 ||
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    return runtimePermissionGranted && NotificationManagerCompat.from(context).areNotificationsEnabled()
+}
+
+private fun isBatteryOptimizationIgnored(context: Context): Boolean =
+    Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
+        (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)
+            ?.isIgnoringBatteryOptimizations(context.packageName) == true
 
 class MainActivity : ComponentActivity() {
     private var pendingImportText by mutableStateOf<String?>(null)
@@ -361,7 +375,7 @@ private fun detectPhysicalNetworkType(context: Context): String {
 }
 
 private enum class BackupDialogMode { EXPORT, IMPORT }
-internal enum class SettingsPage { OVERVIEW, TRAFFIC, APP, PING, STATISTICS, URL_SCHEMES, TRAFFIC_RULES, ROUTE_RULES, GEO_RESOURCES, LOGS }
+internal enum class SettingsPage { OVERVIEW, PERMISSIONS, TRAFFIC, APP, PING, STATISTICS, URL_SCHEMES, TRAFFIC_RULES, ROUTE_RULES, GEO_RESOURCES, LOGS }
 
 private enum class Tab(val title: String) {
     HOME("Главная"), SERVERS("Серверы"), STORE("Магазин"), ROUTING("Маршруты"), SETTINGS("Настройки")
@@ -429,12 +443,12 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
     var pendingExportContent by remember { mutableStateOf<String?>(null) }
     var qrBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var qrTitle by remember { mutableStateOf("") }
-    var notificationsAllowed by remember {
-        mutableStateOf(
-            Build.VERSION.SDK_INT < 33 ||
-                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-        )
-    }
+    var notificationsAllowed by remember(context) { mutableStateOf(currentNotificationPermissionState(context)) }
+    var vpnPermissionGranted by remember(context) { mutableStateOf(VpnService.prepare(context) == null) }
+    var batteryOptimizationIgnored by remember(context) { mutableStateOf(isBatteryOptimizationIgnored(context)) }
+    var firstRunPermissionFlowRunning by remember { mutableStateOf(false) }
+    var firstRunPermissionStep by remember { mutableStateOf(0) }
+    var pendingAutoSelectAfterVpnPermission by remember { mutableStateOf(false) }
     var pendingBackupBytes by remember { mutableStateOf<ByteArray?>(null) }
     var importedBackupBytes by remember { mutableStateOf<ByteArray?>(null) }
     var backupDialogMode by remember { mutableStateOf<BackupDialogMode?>(null) }
@@ -458,6 +472,7 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
     var subscriptionPendingDelete by remember { mutableStateOf<SubscriptionProfile?>(null) }
     var showSubscriptionSettingsDialog by remember { mutableStateOf(false) }
     var focusedSubscriptionId by remember { mutableStateOf<String?>(null) }
+    var focusedNodeId by remember { mutableStateOf<String?>(null) }
     var launchableApps by remember { mutableStateOf(emptyList<LaunchableApp>()) }
     var lastBackPressMillis by remember { mutableStateOf(0L) }
 
@@ -567,45 +582,105 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
     val vpnPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val configFileName = pendingVpnConfigFile
         pendingVpnConfigFile = null
-        if (result.resultCode == android.app.Activity.RESULT_OK && !configFileName.isNullOrBlank()) {
+        vpnPermissionGranted = VpnService.prepare(context) == null
+        if (firstRunPermissionFlowRunning && firstRunPermissionStep == 1) {
+            if (result.resultCode != android.app.Activity.RESULT_OK || !vpnPermissionGranted) vpnPermissionGranted = false
+            firstRunPermissionStep = 2
+        } else if (pendingAutoSelectAfterVpnPermission && result.resultCode == android.app.Activity.RESULT_OK && vpnPermissionGranted && configFileName.isNullOrBlank()) {
+        } else if (result.resultCode == android.app.Activity.RESULT_OK && vpnPermissionGranted && configFileName.isNullOrBlank()) {
+            notifyUser("Системное разрешение VPN выдано")
+        } else if (result.resultCode == android.app.Activity.RESULT_OK && vpnPermissionGranted && !configFileName.isNullOrBlank()) {
             runCatching { startVpnService(configFileName) }
                 .onFailure {
                     VpnConfigFile.delete(context, configFileName)
                     notifyUser("Не удалось запустить VPN-сервис. Проверьте разрешение и сборку приложения.")
                 }
         } else {
-            VpnConfigFile.delete(context, configFileName)
-            notifyUser("Разрешение VPN не предоставлено")
+            if (!configFileName.isNullOrBlank()) VpnConfigFile.delete(context, configFileName)
+            if (pendingAutoSelectAfterVpnPermission) {
+                pendingAutoSelectAfterVpnPermission = false
+                notifyUser("Автовыбор не запущен: вы не предоставили системное разрешение VPN")
+            } else if (!firstRunPermissionFlowRunning) {
+                notifyUser("Разрешение VPN не предоставлено")
+            }
         }
     }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        notificationsAllowed = granted
-        notifyUser(if (granted) "Уведомления разрешены" else "Уведомления отключены. Работа VPN не должна зависеть от них.")
+        notificationsAllowed = granted && currentNotificationPermissionState(context)
+        if (firstRunPermissionFlowRunning && firstRunPermissionStep == 2) {
+            firstRunPermissionStep = 3
+        } else {
+            notifyUser(if (notificationsAllowed) "Уведомления разрешены" else "Уведомления отключены. VPN-туннель продолжит работать, но часть уведомлений Android может быть скрыта.")
+        }
     }
     val notificationSettingsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        notificationsAllowed = Build.VERSION.SDK_INT < 33 ||
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        notificationsAllowed = currentNotificationPermissionState(context)
+        if (firstRunPermissionFlowRunning && firstRunPermissionStep == 2) {
+            firstRunPermissionStep = 3
+        }
+    }
+    val batteryPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        batteryOptimizationIgnored = isBatteryOptimizationIgnored(context)
+        if (firstRunPermissionFlowRunning && firstRunPermissionStep == 3) {
+            firstRunPermissionStep = 4
+        } else {
+            notifyUser(if (batteryOptimizationIgnored) "Ограничение оптимизации батареи для Tornex снято" else "Оптимизация батареи осталась включена. Некоторые оболочки Android могут ограничивать фоновую работу.")
+        }
     }
 
     fun openNotificationSettings() {
-        if (Build.VERSION.SDK_INT >= 26) {
-            runCatching {
-                notificationSettingsLauncher.launch(
-                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                )
-            }.onFailure { notifyUser("Не удалось открыть настройки уведомлений приложения") }
+        runCatching {
+            notificationSettingsLauncher.launch(
+                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            )
+        }.onFailure {
+            notifyUser("Не удалось открыть настройки уведомлений приложения")
+            if (firstRunPermissionFlowRunning && firstRunPermissionStep == 2) firstRunPermissionStep = 3
         }
     }
 
     fun requestNotifications() {
-        if (Build.VERSION.SDK_INT < 33) {
-            notificationsAllowed = true
-            notifyUser("На этой версии Android отдельное разрешение на уведомления не требуется")
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            openNotificationSettings()
+        }
+    }
+
+    fun requestVpnPermission() {
+        val intent = VpnService.prepare(context)
+        if (intent == null) {
+            vpnPermissionGranted = true
+            notifyUser("Системное разрешение VPN уже выдано")
+        } else {
+            pendingVpnConfigFile = null
+            vpnPermissionLauncher.launch(intent)
+        }
+    }
+
+    fun requestBatteryOptimizationExemption() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            batteryOptimizationIgnored = true
             return
         }
-        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        val intent = Intent(
+            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+            android.net.Uri.parse("package:${context.packageName}")
+        )
+        runCatching { batteryPermissionLauncher.launch(intent) }
+            .onFailure { notifyUser("Не удалось открыть запрос на исключение из оптимизации батареи") }
+    }
+
+    fun openAppSystemSettings() {
+        runCatching {
+            context.startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:${context.packageName}"))
+            )
+        }.onFailure { notifyUser("Не удалось открыть системные настройки приложения") }
     }
 
     fun saveSnapshot(next: AppSnapshot) {
@@ -896,8 +971,12 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
         probingNodeIds = probingNodeIds + node.id
         scope.launch {
             try {
-                check(appTrafficUsesVpnNetwork()) {
-                    "Android не направляет трафик Tornex через VPN; проверьте настройки маршрутов приложений"
+                val vpnRouteReady = withTimeoutOrNull(6_000L) {
+                    while (!appTrafficUsesVpnNetwork()) delay(150L)
+                    true
+                } == true
+                check(vpnRouteReady) {
+                    "Android не направляет трафик Tornex через VPN. Проверьте настройки маршрутов приложений и повторите проверку"
                 }
                 val method = if (snapshot.settings.pingMethod == "proxy_head") "HEAD" else "GET"
                 val repeats = if (snapshot.settings.pingMode in setOf("double", "keepalive")) 2 else 1
@@ -1240,16 +1319,34 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
             notifyUser("Защищённое хранилище недоступно; автовыбор невозможен")
             return
         }
-        if (VpnService.prepare(context) != null) {
-            notifyUser("Сначала предоставьте разрешение Android на VPN-подключение, затем запустите автовыбор")
+        val vpnConsentIntent = VpnService.prepare(context)
+        if (vpnConsentIntent != null) {
+            pendingAutoSelectAfterVpnPermission = true
+            vpnPermissionLauncher.launch(vpnConsentIntent)
+            return
+        }
+        vpnPermissionGranted = true
+
+        val compatibleCandidates = candidates.filter { node ->
+            val result = runCatching { SingBoxConfigBuilder.build(node, snapshot.settings) }
+            if (result.isFailure) {
+                val reason = result.exceptionOrNull()?.message.orEmpty()
+                probeResults = probeResults + (node.id to if (reason.contains("XHTTP", true) || reason.contains("splithttp", true)) {
+                    "Не поддерживается ядром: XHTTP (требуется Xray или sing-box с поддержкой XHTTP)"
+                } else "Конфигурация не поддерживается: ${reason.take(140)}")
+                false
+            } else true
+        }
+        if (compatibleCandidates.isEmpty()) {
+            notifyUser("Автовыбор невозможен: среди активных серверов нет конфигураций, совместимых с текущим ядром sing-box. Проверьте результаты серверов.")
             return
         }
 
         isAutoSelectingServer = true
         isProbingAll = true
-        autoSelectTotal = candidates.size
+        autoSelectTotal = compatibleCandidates.size
         probeAllProgress = 0
-        probingNodeIds = candidates.mapTo(HashSet()) { it.id }
+        probingNodeIds = compatibleCandidates.mapTo(HashSet()) { it.id }
         val previousSelectedId = snapshot.selectedNodeId
 
         scope.launch {
@@ -1279,7 +1376,7 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
 
                 val semaphore = Semaphore(permits = 12)
                 val timeout = (snapshot.settings.pingTimeoutSeconds * 1_000).coerceIn(500, 2_500)
-                val endpointResults = candidates.map { node ->
+                val endpointResults = compatibleCandidates.map { node ->
                     async {
                         val result = try {
                             semaphore.withPermit {
@@ -1688,6 +1785,81 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
         onHapticsChanged(snapshot.settings.hapticsEnabled)
     }
 
+    LaunchedEffect(isLoaded, vaultAvailable) {
+        if (isLoaded && vaultAvailable && !uiPreferences.getBoolean("first_run_permission_setup_done", false)) {
+            firstRunPermissionFlowRunning = true
+            firstRunPermissionStep = 1
+        }
+    }
+
+    LaunchedEffect(firstRunPermissionFlowRunning, firstRunPermissionStep, isLoaded, vaultAvailable) {
+        if (!isLoaded || !vaultAvailable || !firstRunPermissionFlowRunning) return@LaunchedEffect
+        when (firstRunPermissionStep) {
+            1 -> {
+                vpnPermissionGranted = VpnService.prepare(context) == null
+                if (vpnPermissionGranted) firstRunPermissionStep = 2
+                else {
+                    pendingVpnConfigFile = null
+                    VpnService.prepare(context)?.let(vpnPermissionLauncher::launch) ?: run { firstRunPermissionStep = 2 }
+                }
+            }
+            2 -> {
+                notificationsAllowed = currentNotificationPermissionState(context)
+                val runtimeNotificationPermissionGranted = Build.VERSION.SDK_INT < 33 ||
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+                when {
+                    Build.VERSION.SDK_INT >= 33 && !runtimeNotificationPermissionGranted ->
+                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    !notificationsAllowed -> openNotificationSettings()
+                    else -> firstRunPermissionStep = 3
+                }
+            }
+            3 -> {
+                batteryOptimizationIgnored = isBatteryOptimizationIgnored(context)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !batteryOptimizationIgnored) {
+                    val request = Intent(
+                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        android.net.Uri.parse("package:${context.packageName}")
+                    )
+                    if (request.resolveActivity(context.packageManager) != null) {
+                        runCatching { batteryPermissionLauncher.launch(request) }
+                            .onFailure { firstRunPermissionStep = 4 }
+                    } else firstRunPermissionStep = 4
+                } else firstRunPermissionStep = 4
+            }
+            4 -> {
+                firstRunPermissionFlowRunning = false
+                uiPreferences.edit().putBoolean("first_run_permission_setup_done", true).apply()
+                vpnPermissionGranted = VpnService.prepare(context) == null
+                notificationsAllowed = currentNotificationPermissionState(context)
+                batteryOptimizationIgnored = isBatteryOptimizationIgnored(context)
+                val notGranted = buildList {
+                    if (!vpnPermissionGranted) add("VPN-подключение")
+                    if (!notificationsAllowed) add("уведомления")
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !batteryOptimizationIgnored) add("исключение из оптимизации батареи")
+                }
+                if (notGranted.isNotEmpty()) {
+                    notifyUser("При первом запуске не выданы разрешения: ${notGranted.joinToString()}. Их можно настроить в разделе «Настройки → Разрешения».")
+                } else notifyUser("Системные разрешения выданы. Автозапуск на некоторых прошивках настраивается отдельно в «Настройки → Разрешения».")
+            }
+        }
+    }
+
+    LaunchedEffect(pendingAutoSelectAfterVpnPermission, vpnPermissionGranted, isLoaded) {
+        if (isLoaded && pendingAutoSelectAfterVpnPermission && vpnPermissionGranted && !firstRunPermissionFlowRunning) {
+            pendingAutoSelectAfterVpnPermission = false
+            autoSelectFastServer()
+        }
+    }
+
+    LaunchedEffect(isLoaded, activeTab, settingsPage) {
+        if (isLoaded && activeTab == Tab.SETTINGS && settingsPage == SettingsPage.PERMISSIONS) {
+            notificationsAllowed = currentNotificationPermissionState(context)
+            vpnPermissionGranted = VpnService.prepare(context) == null
+            batteryOptimizationIgnored = isBatteryOptimizationIgnored(context)
+        }
+    }
+
     LaunchedEffect(isLoaded, snapshot.settings.logRetentionHours) {
         if (isLoaded) logEntries = TornexEventLog.load(context, snapshot.settings.logRetentionHours)
     }
@@ -1944,6 +2116,7 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                             onImport = { showImportDialog = true },
                             onImportFile = { filePicker.launch(arrayOf("text/*", "application/json", "application/octet-stream")) },
                             onOpenServers = { activeTab = Tab.SERVERS },
+                            onOpenSelectedServer = { node -> focusedNodeId = node.id; searchText = ""; activeTab = Tab.SERVERS },
                             onOpenSubscription = { subscriptionId ->
                                 searchText = ""
                                 focusedSubscriptionId = subscriptionId
@@ -2095,6 +2268,8 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                                 }
                             },
                             focusSubscriptionId = focusedSubscriptionId,
+                            focusNodeId = focusedNodeId,
+                            onNodeFocusConsumed = { focusedNodeId = null },
                             onSubscriptionFocusConsumed = { focusedSubscriptionId = null }
                         )
                         Tab.STORE -> SubscriptionStoreScreen(
@@ -2137,9 +2312,6 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                         Tab.SETTINGS -> when (settingsPage) {
                             SettingsPage.OVERVIEW -> SettingsScreen(
                                 snapshot = snapshot,
-                                notificationsAllowed = notificationsAllowed,
-                                onRequestNotifications = { requestNotifications() },
-                                onOpenNotificationSettings = { openNotificationSettings() },
                                 onSettingsChange = { next -> saveSnapshot(snapshot.copy(settings = next)) },
                                 onCreateBackup = {
                                     if (!vaultAvailable) notifyUser("Защищённое хранилище недоступно; создание копии заблокировано")
@@ -2154,6 +2326,21 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                                     else backupImporter.launch(arrayOf("application/vnd.tornex.backup", "application/octet-stream", "application/*"))
                                 },
                                 onOpenPage = { settingsPage = it }
+                            )
+                            SettingsPage.PERMISSIONS -> PermissionsPage(
+                                vpnPermissionGranted = vpnPermissionGranted,
+                                notificationsAllowed = notificationsAllowed,
+                                batteryOptimizationIgnored = batteryOptimizationIgnored,
+                                onRequestVpnPermission = { requestVpnPermission() },
+                                onRequestNotifications = { requestNotifications() },
+                                onOpenNotificationSettings = { openNotificationSettings() },
+                                onRequestBatteryExemption = { requestBatteryOptimizationExemption() },
+                                onOpenAppSettings = { openAppSystemSettings() },
+                                onOpenVpnSettings = {
+                                    runCatching { context.startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) }
+                                        .onFailure { notifyUser("Системные настройки VPN недоступны на этом устройстве") }
+                                },
+                                onBack = { settingsPage = SettingsPage.OVERVIEW }
                             )
                             SettingsPage.TRAFFIC -> TrafficSettingsPage(snapshot.settings, { saveSnapshot(snapshot.copy(settings = it)) }, { settingsPage = SettingsPage.OVERVIEW }, ::copyToClipboard)
                             SettingsPage.PING -> PingSettingsPage(
@@ -2183,16 +2370,7 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                                 onOpenVpnSettings = {
                                     runCatching { context.startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) }
                                         .onFailure { notifyUser("Настройки VPN недоступны на этом устройстве") }
-                                },
-                                onRequestBatteryExemption = {
-                                    runCatching {
-                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                                            context.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, android.net.Uri.parse("package:${context.packageName}")))
-                                        } else context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:${context.packageName}")))
-                                    }.onFailure { notifyUser("Android не разрешил открыть настройки исключения батареи") }
-                                },
-                                batteryOptimizationIgnored = Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
-                                    (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isIgnoringBatteryOptimizations(context.packageName) == true
+                                }
                             ) { settingsPage = SettingsPage.OVERVIEW }
                             SettingsPage.URL_SCHEMES -> UrlSchemesPage({ settingsPage = SettingsPage.OVERVIEW }, ::copyToClipboard)
                             SettingsPage.TRAFFIC_RULES -> TrafficPresetsPage(snapshot.settings, { saveSnapshot(snapshot.copy(settings = it)) }) { settingsPage = SettingsPage.OVERVIEW }
@@ -2214,6 +2392,31 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                     onSelect = { activeTab = Tab.values()[it] },
                     modifier = Modifier.align(Alignment.BottomCenter)
                 )
+            }
+            if (!isLoaded || !vaultAvailable) {
+                Box(
+                    Modifier.fillMaxSize().background(Nx.Bg.copy(alpha = 0.985f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 32.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        if (!isLoaded) {
+                            CircularProgressIndicator(color = Nx.Violet, strokeWidth = 3.dp)
+                            Text("Загружаем защищённое хранилище", color = Nx.Text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                            Text("Подготавливаем серверы и подписки…", color = Nx.Muted, fontSize = 13.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                        } else {
+                            Icon(Icons.Default.Lock, contentDescription = null, tint = Nx.Red, modifier = Modifier.size(34.dp))
+                            Text("Не удалось открыть хранилище", color = Nx.Text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "Список серверов не очищен. Проверьте блокировку устройства и повторно откройте приложение.",
+                                color = Nx.Muted, fontSize = 13.sp
+                            )
+                        }
+                    }
+                }
             }
         }
     }

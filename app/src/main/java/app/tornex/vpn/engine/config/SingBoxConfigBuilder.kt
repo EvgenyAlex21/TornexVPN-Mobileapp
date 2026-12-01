@@ -931,6 +931,11 @@ object SingBoxConfigBuilder {
             "http", "h2" -> JSONObject().put("type", "http")
             "httpupgrade" -> JSONObject().put("type", "httpupgrade")
             "quic" -> JSONObject().put("type", "quic")
+            "xhttp", "splithttp" -> throw IllegalArgumentException(
+                "Транспорт XHTTP (Xray/splithttp) не поддерживается стандартным ядром sing-box в этой сборке. " +
+                    "Он не будет автоматически заменён на HTTP Upgrade, поскольку это другой протокол. " +
+                    "Для этого узла требуется Xray или сборка sing-box с поддержкой XHTTP."
+            )
             else -> throw IllegalArgumentException("Транспорт $type пока не поддержан конвертером")
         }
         path?.takeIf { it.isNotBlank() }?.let { transport.put("path", it) }

@@ -19,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Refresh
@@ -47,6 +48,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -361,9 +363,6 @@ internal fun RoutingScreen(
 @Composable
 internal fun SettingsScreen(
     snapshot: AppSnapshot,
-    notificationsAllowed: Boolean,
-    onRequestNotifications: () -> Unit,
-    onOpenNotificationSettings: () -> Unit,
     onSettingsChange: (AppSettings) -> Unit,
     onCreateBackup: () -> Unit,
     onRestoreBackup: () -> Unit,
@@ -491,21 +490,14 @@ internal fun SettingsScreen(
                 }
             }
         }
-        item { NxSectionLabel("Уведомления") }
         item {
-            NxCard {
-                Text(
-                    if (notificationsAllowed) "Разрешение выдано. Системное уведомление VPN-сервиса Android регулирует отдельно."
-                    else "Разрешение Android 13+ не выдано. VPN работает и без него, но уведомления ядра будут скрыты.",
-                    color = Nx.Muted, fontSize = 12.sp
-                )
-                if (!notificationsAllowed) {
-                    Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        NxGhostButton("Запросить разрешение", onRequestNotifications, Modifier.fillMaxWidth())
-                        TextButton(onClick = onOpenNotificationSettings, modifier = Modifier.fillMaxWidth()) {
-                            Text("Открыть настройки уведомлений", color = Nx.Violet)
-                        }
+            NxCard(onClick = { onOpenPage(SettingsPage.PERMISSIONS) }) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Разрешения", fontWeight = FontWeight.SemiBold, color = Nx.Text)
+                        Text("VPN, уведомления, батарея и фоновая работа", fontSize = 12.sp, color = Nx.Muted)
                     }
+                    Text("›", color = Nx.Violet, fontSize = 24.sp)
                 }
             }
         }
@@ -539,6 +531,114 @@ internal fun SettingsScreen(
             },
             confirmButton = { TextButton(onClick = { showAboutDialog = false }) { Text("Готово") } }
         )
+    }
+}
+
+@Composable
+internal fun PermissionsPage(
+    vpnPermissionGranted: Boolean,
+    notificationsAllowed: Boolean,
+    batteryOptimizationIgnored: Boolean,
+    onRequestVpnPermission: () -> Unit,
+    onRequestNotifications: () -> Unit,
+    onOpenNotificationSettings: () -> Unit,
+    onRequestBatteryExemption: () -> Unit,
+    onOpenAppSettings: () -> Unit,
+    onOpenVpnSettings: () -> Unit,
+    onBack: () -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = nxScreenBottomPadding()),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Default.ArrowBack, contentDescription = "Назад", tint = Nx.Violet, modifier = Modifier.clickable(onClick = onBack).size(24.dp))
+                    Text("Назад", color = Nx.Violet, fontSize = 18.sp, modifier = Modifier.clickable(onClick = onBack))
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Разрешения", color = Nx.Text, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                    Text("Доступы, необходимые для стабильной работы VPN", color = Nx.Muted, fontSize = 12.sp)
+                }
+            }
+        }
+        item {
+            NxCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Системный VPN-профиль", color = Nx.Text, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    NxPill(if (vpnPermissionGranted) "Разрешено" else "Не выдано", if (vpnPermissionGranted) Nx.Green else Nx.Red)
+                }
+                Text(
+                    "Android должен разрешить Tornex создать локальный VPN-туннель. Это системное подтверждение показывается самим Android.",
+                    color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 7.dp)
+                )
+                if (!vpnPermissionGranted) {
+                    NxGhostButton("Запросить разрешение VPN", onRequestVpnPermission, Modifier.fillMaxWidth().padding(top = 12.dp))
+                }
+            }
+        }
+        item {
+            NxCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Уведомления", color = Nx.Text, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    NxPill(if (notificationsAllowed) "Разрешено" else "Отключено", if (notificationsAllowed) Nx.Green else Nx.Red)
+                }
+                Text(
+                    "Нужны для постоянного уведомления о работающем VPN, статуса соединения и кнопок управления. Если системный канал заблокирован, включите уведомления в настройках Android.",
+                    color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 7.dp)
+                )
+                NxGhostButton(
+                    if (notificationsAllowed) "Настройки уведомлений" else "Разрешить уведомления",
+                    if (notificationsAllowed) onOpenNotificationSettings else onRequestNotifications,
+                    Modifier.fillMaxWidth().padding(top = 12.dp)
+                )
+            }
+        }
+        item {
+            NxCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Работа без ограничений батареи", color = Nx.Text, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    NxPill(if (batteryOptimizationIgnored) "Без ограничений" else "Ограничено", if (batteryOptimizationIgnored) Nx.Green else Nx.Amber)
+                }
+                Text(
+                    "Исключение из Doze может помочь не допустить остановки или задержки фонового VPN на устройствах с агрессивным энергосбережением. Это рекомендуемый, но не обязательный доступ.",
+                    color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 7.dp)
+                )
+                if (!batteryOptimizationIgnored) {
+                    NxGhostButton("Запросить исключение", onRequestBatteryExemption, Modifier.fillMaxWidth().padding(top = 12.dp))
+                }
+            }
+        }
+        item {
+            NxCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Фоновая работа и автозапуск", color = Nx.Text, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    NxPill("Зависит от ОС", Nx.Amber)
+                }
+                Text(
+                    "У Android нет единого разрешения на автозапуск для всех производителей. На Xiaomi/HyperOS, Huawei, OPPO/ColorOS, vivo и некоторых Samsung проверьте для Tornex разрешение фоновой активности, автозапуска и отсутствие ограничений батареи.",
+                    color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 7.dp)
+                )
+                NxGhostButton("Открыть системные настройки приложения", onOpenAppSettings, Modifier.fillMaxWidth().padding(top = 12.dp))
+                TextButton(onClick = onOpenVpnSettings, modifier = Modifier.fillMaxWidth()) {
+                    Text("Системные настройки VPN / Always-on VPN", color = Nx.Violet, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                }
+            }
+        }
+        item {
+            NxCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Интернет и состояние сети", color = Nx.Text, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    NxPill("Автоматически", Nx.Green)
+                }
+                Text(
+                    "Эти технические доступы выдаются Android при установке. Контакты, геолокация, микрофон, SMS и телефонные вызовы VPN-клиенту не нужны — Tornex их не запрашивает.",
+                    color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 7.dp)
+                )
+            }
+        }
     }
 }
 

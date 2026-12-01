@@ -18,6 +18,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import app.tornex.vpn.R
+import app.tornex.vpn.MainActivity
 import app.tornex.vpn.connection.ConnectionStateMachine
 import app.tornex.vpn.connection.ReconnectPolicy
 import app.tornex.vpn.data.EncryptedProfileStore
@@ -767,10 +768,21 @@ class TornexVpnService : VpnService() {
     private fun buildNotification(text: String): android.app.Notification {
         val state = getSharedPreferences(PREFERENCES, MODE_PRIVATE)
             .getString(PREF_STATE, STATE_DISCONNECTED) ?: STATE_DISCONNECTED
+        val openAppIntent = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+        val openAppPendingIntent = PendingIntent.getActivity(
+            this,
+            REQUEST_OPEN_APP,
+            openAppIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_tornex)
             .setContentTitle(getString(R.string.app_name))
             .setContentText(text)
+            .setContentIntent(openAppPendingIntent)
+            .setAutoCancel(false)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setOngoing(true)
@@ -830,6 +842,24 @@ class TornexVpnService : VpnService() {
             .apply()
         sendBroadcast(Intent(ACTION_STATUS).setPackage(packageName).putExtra(EXTRA_STATE, state).putExtra(EXTRA_MESSAGE, message))
         runCatching { TileService.requestListeningState(this, ComponentName(this, TornexQuickSettingsTileService::class.java)) }
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Removing the activity task must not be interpreted as a request to stop the VPN.
+        super.onTaskRemoved(rootIntent)
+        val persistedState = getSharedPreferences(PREFERENCES, MODE_PRIVATE)
+            .getString(PREF_STATE, STATE_DISCONNECTED)
+        val tunnelShouldRemainActive = runtime != null || startInProgress.get() || isPaused ||
+            persistedState == STATE_STARTING || persistedState == STATE_TUN_READY || persistedState == STATE_PAUSED
+        if (tunnelShouldRemainActive) {
+            runCatching {
+                ensureNotificationChannel()
+                promoteToForeground(notificationBaseText)
+                updateNotification(notificationBaseText)
+            }.onFailure { error ->
+                Log.w(TAG, "Could not re-publish VPN notification after task removal", error)
+            }
+        }
     }
 
     override fun onRevoke() {
@@ -904,6 +934,7 @@ class TornexVpnService : VpnService() {
         private const val NOTIFICATION_ID = 7301
         private const val REQUEST_PAUSE_TOGGLE = 7302
         private const val REQUEST_STOP = 7303
+        private const val REQUEST_OPEN_APP = 7304
         private const val TUN_WAIT_SECONDS = 12L
         private const val TAG = "TornexVpnService"
     }

@@ -119,6 +119,7 @@ internal fun HomeScreen(
     onImport: () -> Unit,
     onImportFile: () -> Unit,
     onOpenServers: () -> Unit,
+    onOpenSelectedServer: (NodeProfile) -> Unit,
     onOpenSubscription: (String) -> Unit,
     vpnStatus: String,
     vpnMessage: String,
@@ -225,7 +226,7 @@ internal fun HomeScreen(
                     onOpenServers = onOpenServers
                 )
             } else {
-                NxCard(onClick = onOpenServers) {
+                NxCard(onClick = { onOpenSelectedServer(selected) }) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         ProtocolBadge(selected.protocol)
                         Spacer(Modifier.width(12.dp))
@@ -254,7 +255,17 @@ internal fun HomeScreen(
                             }
                         }
                         if (selectedPingMs != null && selectedPingMs > 0L) NxPill("Узел ${selectedPingMs} мс", Nx.Green)
-                        if (selectedTunnelPingMs != null && selectedTunnelPingMs > 0L) NxPill("Через VPN ${selectedTunnelPingMs} мс", Nx.Cyan)
+                        if (selectedTunnelPingMs != null && selectedTunnelPingMs > 0L) {
+                            Box(
+                                Modifier.clip(RoundedCornerShape(50)).background(Nx.Cyan.copy(alpha = 0.14f))
+                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                    Text("Через VPN", color = Nx.Cyan, fontSize = 9.sp, fontWeight = FontWeight.SemiBold)
+                                    Text("${selectedTunnelPingMs} мс", color = Nx.Cyan, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
                         if (!probeSummary.isNullOrBlank()) {
                             Text(probeSummary, color = Nx.Muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                         }
@@ -492,6 +503,8 @@ internal fun ServersScreen(
     onPingSubscription: (SubscriptionProfile) -> Unit = {},
     onDeleteSubscription: (SubscriptionProfile) -> Unit = {},
     focusSubscriptionId: String? = null,
+    focusNodeId: String? = null,
+    onNodeFocusConsumed: () -> Unit = {},
     onSubscriptionFocusConsumed: () -> Unit = {}
 ) {
     val queryFiltered = snapshot.nodes.filter {
@@ -562,8 +575,10 @@ internal fun ServersScreen(
             (!allowCollapseSubscriptions || group.keepExpanded || group.id !in collapsedSubscriptionIds))
     }
     val visibleNodeIds = filtered.mapTo(HashSet()) { it.id }
+    focusNodeId?.let { target -> snapshot.nodes.firstOrNull { it.id == target }?.let { visibleNodeIds += it.id } }
     selectedVisibleWithGroup?.let { visibleNodeIds += it.id }
     val visibleFiltered = snapshot.nodes.filter { it.id in visibleNodeIds }
+    val focusTargetNode = focusNodeId?.let { id -> snapshot.nodes.firstOrNull { it.id == id } }
     val sections = snapshot.subscriptions.sortedByDescending { it.pinned }.mapNotNull { sub ->
         val list = applyNodeSort(visibleFiltered.filter { node -> node.id in sub.nodeIds || node.subscriptionId == sub.id })
         if (list.isEmpty() && sub.enabled && !sub.hideServers && sub.id != focusSubscriptionId) null else sub to list
@@ -606,6 +621,44 @@ internal fun ServersScreen(
             if (highlightedSubscriptionId == targetId) highlightedSubscriptionId = null
         }
         onSubscriptionFocusConsumed()
+    }
+    LaunchedEffect(focusNodeId) {
+        val targetId = focusNodeId ?: return@LaunchedEffect
+        onQueryChange("")
+        if (protocolFilter != "all") protocolFilter = "all"
+        if (pingFilter != "all") onPingFilterChange("all")
+        val target = snapshot.nodes.firstOrNull { it.id == targetId }
+        if (target != null) {
+            var targetIndex = 5 + (if (visibleFiltered.isEmpty()) 1 else 0)
+            sections.forEach { (subscription, nodes) ->
+                val expanded = subscription.enabled && !subscription.hideServers &&
+                    (!allowCollapseSubscriptions || subscription.keepExpanded || subscription.id !in collapsedSubscriptionIds)
+                if (target.id in nodes.map { it.id } && expanded) {
+                    val nodeOffset = nodes.indexOfFirst { it.id == target.id }
+                    targetIndex += 1 + nodeOffset
+                    runCatching { listState.animateScrollToItem(targetIndex.coerceAtLeast(0)) }
+                    highlightedSubscriptionId = target.id
+                    delay(2_400L)
+                    if (highlightedSubscriptionId == target.id) highlightedSubscriptionId = null
+                    return@LaunchedEffect
+                }
+                targetIndex += 1 + if (expanded) nodes.size else 0
+            }
+            if (target.id in standalone.map { it.id }) {
+                targetIndex += sections.sumOf { (subscription, nodes) ->
+                    1 + if (subscription.enabled && !subscription.hideServers &&
+                        (!allowCollapseSubscriptions || subscription.keepExpanded || subscription.id !in collapsedSubscriptionIds)) nodes.size else 0
+                } + standalone.indexOfFirst { it.id == target.id }
+                runCatching { listState.animateScrollToItem(targetIndex.coerceAtLeast(0)) }
+                highlightedSubscriptionId = target.id
+                delay(2_400L)
+                if (highlightedSubscriptionId == target.id) highlightedSubscriptionId = null
+            }
+            highlightedSubscriptionId = targetId
+            delay(2_400L)
+            if (highlightedSubscriptionId == targetId) highlightedSubscriptionId = null
+        }
+        onNodeFocusConsumed()
     }
     val activeFilterCount = (if (protocolFilter != "all") 1 else 0) +
         (if (sortMode != "none") 1 else 0) +

@@ -296,6 +296,11 @@ object XrayJsonConfigConverter {
                 if (hosts != null && hosts.length() > 0) transport.put("host", hosts)
                 outbound.put("transport", transport)
             }
+            "xhttp", "splithttp" -> throw IllegalArgumentException(
+                "Транспорт XHTTP (Xray/splithttp) не поддерживается стандартным ядром sing-box в этой сборке. " +
+                    "Он не будет автоматически заменён на HTTP Upgrade, поскольку это другой протокол. " +
+                    "Для этого узла требуется Xray или сборка sing-box с поддержкой XHTTP."
+            )
             else -> throw IllegalArgumentException("Xray transport '$network' пока не поддерживается")
         }
 

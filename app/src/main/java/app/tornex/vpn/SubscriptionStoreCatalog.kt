@@ -1,6 +1,5 @@
 package app.tornex.vpn
 
-/** Public subscription catalog. Every installable entry points directly to a text feed. */
 internal data class StoreSubscriptionSource(
     val title: String,
     val url: String,

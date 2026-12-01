@@ -521,8 +521,6 @@ internal fun AppPreferencesPage(
     onRequestQuickSettingsTile: () -> Unit,
     onOpenAppDetails: () -> Unit,
     onOpenVpnSettings: () -> Unit,
-    onRequestBatteryExemption: () -> Unit,
-    batteryOptimizationIgnored: Boolean,
     onBack: () -> Unit
 ) {
     var showLogLevelDialog by remember { mutableStateOf(false) }
@@ -560,8 +558,6 @@ internal fun AppPreferencesPage(
             Text("Для автоматического запуска после перезагрузки включите Tornex в системном разделе Always-on VPN. Для блокировки трафика вне VPN отдельно включите системный Kill switch. Android управляет этими параметрами; приложение не может включить их скрытно.", color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp, bottom = 10.dp))
             NxGhostButton("Настройки Always-on VPN / Kill switch", onOpenVpnSettings, Modifier.fillMaxWidth())
             NxGhostButton("Добавить плитку в быстрые настройки", onRequestQuickSettingsTile, Modifier.fillMaxWidth())
-            NxGhostButton("Открыть настройки батареи", onRequestBatteryExemption, Modifier.fillMaxWidth())
-            Text(if (batteryOptimizationIgnored) "Оптимизация батареи для Tornex отключена." else "Оптимизация батареи активна. Android или оболочка производителя могут ограничивать фоновую работу VPN.", color = Nx.Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
             NxGhostButton("Открыть сведения о Tornex", onOpenAppDetails, Modifier.fillMaxWidth())
         }
         NxCard(onClick = { showThemeDialog = true }) {

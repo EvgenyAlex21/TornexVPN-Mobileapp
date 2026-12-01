@@ -77,4 +77,17 @@ class XrayJsonConfigConverterTest {
         }
         assertTrue(error.message.orEmpty().contains("sourceIP"))
     }
+    @Test
+    fun xhttpTransportFailsWithExplicitCompatibilityReason() {
+        val source = JSONObject(
+            """{"outbounds":[{"protocol":"vless","tag":"proxy","settings":{"vnext":[{"address":"edge.example","port":443,"users":[{"id":"11111111-1111-1111-1111-111111111111"}]}]},"streamSettings":{"network":"xhttp","security":"tls","tlsSettings":{"serverName":"edge.example"}}}]}"""
+        )
+
+        val error = assertThrows(IllegalArgumentException::class.java) {
+            XrayJsonConfigConverter.convert(source)
+        }
+        assertTrue(error.message.orEmpty().contains("XHTTP"))
+        assertTrue(error.message.orEmpty().contains("HTTP Upgrade"))
+    }
+
 }
