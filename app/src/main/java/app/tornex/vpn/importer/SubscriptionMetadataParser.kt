@@ -26,7 +26,6 @@ object SubscriptionMetadataParser {
         )
     }
 
-    /** Builds a human-readable subscription title from its URL and optional channel metadata. */
     fun suggestDisplayName(urlText: String, body: String, fallbackIndex: Int = 1): String {
         val uri = runCatching { URI(urlText) }.getOrNull()
         val rawFileName = uri?.rawPath.orEmpty().substringAfterLast('/').trim()

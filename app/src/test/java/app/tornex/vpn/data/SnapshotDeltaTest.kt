@@ -166,6 +166,20 @@ class SnapshotDeltaTest {
 
 
     @Test
+    fun proxyDomainEditSurvivesConcurrentBackgroundSettingsUpdate() {
+        val base = AppSnapshot(settings = AppSettings(directDomains = listOf("bank.example")))
+        val edited = base.copy(settings = base.settings.copy(proxyDomains = listOf("vk.ru", "example.net")))
+        val latest = base.copy(settings = base.settings.copy(autoPingServers = true, logLevel = "debug"))
+
+        val result = SnapshotDelta.rebase(base, edited, latest)
+
+        assertEquals(listOf("vk.ru", "example.net"), result.settings.proxyDomains)
+        assertEquals(listOf("bank.example"), result.settings.directDomains)
+        assertTrue(result.settings.autoPingServers)
+        assertEquals("debug", result.settings.logLevel)
+    }
+
+    @Test
     fun presentationOnlySettingsDoNotRequireVpnRestartButCoreSettingsDo() {
         val base = AppSettings()
         assertFalse(vpnRuntimeConfigChanged(base, base.copy(serverSortOrder = "ping")))
@@ -173,6 +187,7 @@ class SnapshotDeltaTest {
         assertFalse(vpnRuntimeConfigChanged(base, base.copy(showSpeedInNotification = false)))
         assertTrue(vpnRuntimeConfigChanged(base, base.copy(mtu = 1460)))
         assertTrue(vpnRuntimeConfigChanged(base, base.copy(latencyTestUrl = "https://example.org/ping")))
+        assertTrue(vpnRuntimeConfigChanged(base, base.copy(proxyDomains = listOf("vk.ru"))))
         assertTrue(vpnRuntimeConfigChanged(base, base.copy(routeRules = listOf(TrafficRouteRule(name = "route", domains = listOf("example.org"))))))
     }
     @Test

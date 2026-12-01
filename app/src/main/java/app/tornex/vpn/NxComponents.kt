@@ -3,6 +3,8 @@ package app.tornex.vpn
 import android.content.res.Configuration
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -31,6 +33,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -94,12 +97,15 @@ internal fun NxCard(
 ) {
     val shape = RoundedCornerShape(22.dp)
     val hapticClick = rememberNxHapticClick()
+    val animatedContainer by animateColorAsState(container, tween(220, easing = FastOutSlowInEasing), label = "nx-card-container")
+    val animatedBorder by animateColorAsState(borderColor, tween(220, easing = FastOutSlowInEasing), label = "nx-card-border")
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .animateContentSize(tween(220, easing = FastOutSlowInEasing))
             .clip(shape)
-            .background(container)
-            .border(1.dp, borderColor, shape)
+            .background(animatedContainer)
+            .border(1.dp, animatedBorder, shape)
             .then(onClick?.let { action -> Modifier.clickable { hapticClick(); action() } } ?: Modifier)
             .padding(padding.dp),
         content = content
@@ -144,12 +150,14 @@ internal fun NxPrimaryButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    loading: Boolean = false
 ) {
     val shape = RoundedCornerShape(16.dp)
     val hapticClick = rememberNxHapticClick()
     Row(
         modifier = modifier
+            .animateContentSize(tween(180, easing = FastOutSlowInEasing))
             .height(50.dp)
             .clip(shape)
             .background(if (enabled) Nx.Brand else Brush.linearGradient(listOf(Nx.SurfaceHigh, Nx.SurfaceHigh)))
@@ -158,7 +166,10 @@ internal fun NxPrimaryButton(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center
     ) {
-        if (icon != null) {
+        if (loading) {
+            CircularProgressIndicator(Modifier.size(18.dp), color = if (enabled) Color(0xFF0B0820) else Nx.Muted, strokeWidth = 2.dp)
+            Spacer(Modifier.width(8.dp))
+        } else if (icon != null) {
             Icon(icon, null, tint = if (enabled) Color(0xFF0B0820) else Nx.Muted, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
         }
@@ -173,23 +184,36 @@ internal fun NxGhostButton(
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
     enabled: Boolean = true,
-    color: Color = Nx.Text
+    color: Color = Nx.Text,
+    loading: Boolean = false
 ) {
     val shape = RoundedCornerShape(16.dp)
     val hapticClick = rememberNxHapticClick()
+    val animatedBackground by animateColorAsState(
+        if (enabled) Nx.Surface else Nx.Surface.copy(alpha = 0.6f),
+        tween(180, easing = FastOutSlowInEasing), label = "nx-ghost-background"
+    )
+    val animatedBorder by animateColorAsState(
+        if (enabled) Nx.Line else Nx.Line.copy(alpha = 0.5f),
+        tween(180, easing = FastOutSlowInEasing), label = "nx-ghost-border"
+    )
     Row(
         modifier = modifier
+            .animateContentSize(tween(180, easing = FastOutSlowInEasing))
             .height(48.dp)
             .clip(shape)
-            .border(1.dp, Nx.Line, shape)
-            .background(Nx.Surface)
+            .border(1.dp, animatedBorder, shape)
+            .background(animatedBackground)
             .clickable(enabled = enabled) { hapticClick(); onClick() }
             .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center
     ) {
         val tint = if (enabled) color else Nx.Muted
-        if (icon != null) {
+        if (loading) {
+            CircularProgressIndicator(Modifier.size(17.dp), color = tint, strokeWidth = 2.dp)
+            Spacer(Modifier.width(8.dp))
+        } else if (icon != null) {
             Icon(icon, null, tint = tint, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
         }
@@ -232,9 +256,6 @@ internal fun NxSegmented(options: List<String>, selectedIndex: Int, onSelect: (I
     val hapticClick = rememberNxHapticClick()
     val shape = RoundedCornerShape(16.dp)
     val indexedOptions = options.withIndex().toList()
-    // Four-way selectors (DNS family, ping method, etc.) are displayed as a
-    // balanced 2x2 grid. This prevents labels from being clipped or pushed
-    // outside the control on narrow phones and large accessibility fonts.
     val rows = if (indexedOptions.size >= 4) indexedOptions.chunked(2) else listOf(indexedOptions)
     Column(
         Modifier.fillMaxWidth().clip(shape).background(Nx.Bg).border(1.dp, Nx.Line, shape).padding(4.dp),
@@ -399,21 +420,24 @@ internal fun NxBottomNav(items: List<NxNavItem>, selected: Int, onSelect: (Int) 
         ) {
             items.forEachIndexed { index, item ->
                 val active = index == selected
+                val activeBackground by animateColorAsState(if (active) Nx.Violet.copy(alpha = 0.16f) else Color.Transparent, tween(220), label = "nav-bg-${item.label}")
+                val activeTint by animateColorAsState(if (active) Nx.Violet else Nx.Muted, tween(220), label = "nav-icon-${item.label}")
+                val activeText by animateColorAsState(if (active) Nx.Text else Nx.Muted, tween(220), label = "nav-text-${item.label}")
                 Column(
                     Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(24.dp))
-                        .background(if (active) Nx.Violet.copy(alpha = 0.16f) else Color.Transparent)
+                        .background(activeBackground)
                         .clickable { onSelect(index) }
                         .padding(vertical = 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Icon(item.icon, contentDescription = item.label, tint = if (active) Nx.Violet else Nx.Muted, modifier = Modifier.size(22.dp))
+                    Icon(item.icon, contentDescription = item.label, tint = activeTint, modifier = Modifier.size(22.dp))
                     Text(
                         item.label,
                         fontSize = 10.sp,
                         fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                        color = if (active) Nx.Text else Nx.Muted,
+                        color = activeText,
                         modifier = Modifier.padding(top = 2.dp),
                         maxLines = 1
                     )
@@ -424,14 +448,12 @@ internal fun NxBottomNav(items: List<NxNavItem>, selected: Int, onSelect: (Int) 
 }
 
 
-/** Bottom space reserved for the floating bottom navigation in portrait mode. */
 @Composable
 internal fun nxScreenBottomPadding(): Dp {
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     return if (landscape) 28.dp else 152.dp
 }
 
-/** Compact vertical navigation rail used when the device is in landscape orientation. */
 @Composable
 internal fun NxSideNav(
     items: List<NxNavItem>,
@@ -454,11 +476,14 @@ internal fun NxSideNav(
     ) {
         items.forEachIndexed { index, item ->
             val active = index == selected
+            val activeBackground by animateColorAsState(if (active) Nx.Violet.copy(alpha = 0.18f) else Color.Transparent, tween(220), label = "side-nav-bg-${item.label}")
+            val activeTint by animateColorAsState(if (active) Nx.Violet else Nx.Muted, tween(220), label = "side-nav-icon-${item.label}")
+            val activeText by animateColorAsState(if (active) Nx.Text else Nx.Muted, tween(220), label = "side-nav-text-${item.label}")
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(18.dp))
-                    .background(if (active) Nx.Violet.copy(alpha = 0.18f) else Color.Transparent)
+                    .background(activeBackground)
                     .clickable { hapticClick(); onSelect(index) }
                     .padding(horizontal = 2.dp, vertical = 9.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -467,12 +492,12 @@ internal fun NxSideNav(
                 Icon(
                     item.icon,
                     contentDescription = item.label,
-                    tint = if (active) Nx.Violet else Nx.Muted,
+                    tint = activeTint,
                     modifier = Modifier.size(22.dp)
                 )
                 Text(
                     item.label,
-                    color = if (active) Nx.Text else Nx.Muted,
+                    color = activeText,
                     fontSize = 9.sp,
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                     maxLines = 1,

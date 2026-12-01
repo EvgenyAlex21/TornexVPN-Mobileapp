@@ -9,6 +9,7 @@ object VpnRuntimeStatus {
     const val DISCONNECTED = "DISCONNECTED"
     const val STARTING = "STARTING"
     const val TUN_READY = "TUN_READY"
+    const val PAUSED = "PAUSED"
     const val FAILED = "FAILED"
     private const val LEGACY_CONNECTED = "CONNECTED"
 
@@ -22,8 +23,12 @@ object VpnRuntimeStatus {
         val canonical = when (raw) {
             LEGACY_CONNECTED, TUN_READY -> TUN_READY
             STARTING -> STARTING
+            PAUSED -> PAUSED
             FAILED -> FAILED
             else -> DISCONNECTED
+        }
+        if (canonical == PAUSED) {
+            return VpnRuntimeDisplayState(PAUSED, persistedMessage.orEmpty().take(240))
         }
         val wasActive = canonical == TUN_READY || canonical == STARTING
         if (wasActive && (persistedPid <= 0 || persistedPid != currentPid)) {

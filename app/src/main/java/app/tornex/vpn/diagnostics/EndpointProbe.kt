@@ -163,8 +163,6 @@ object EndpointProbe {
                 require(status in 200..299) { "HTTP endpoint вернул статус $status" }
                 val body = runCatching { connection.inputStream }.getOrNull()
                 body?.use { stream ->
-                    // A health check needs only a small response sample. Bound the read so
-                    // a custom endpoint cannot make auto-selection download an unbounded body.
                     val buffer = ByteArray(4096)
                     var remainingBytes = 64 * 1024
                     while (remainingBytes > 0) {
@@ -214,7 +212,6 @@ object EndpointProbe {
     private fun elapsedMillis(startNanos: Long, endNanos: Long): Long {
         val elapsedNanos = (endNanos - startNanos).coerceAtLeast(0L)
         if (elapsedNanos == 0L) return 1L
-        // Round up: a successful sub-millisecond operation must never appear as 0 ms.
         return ((elapsedNanos + 999_999L) / 1_000_000L).coerceAtLeast(1L)
     }
 }

@@ -15,6 +15,7 @@ object RoutingPolicyCompiler {
         require(finalOutbound.isNotBlank()) { "Не задан конечный маршрут" }
         val packages = normalizePackageNames(settings.selectedPackages)
         val directDomains = normalizeDomains(settings.directDomains)
+        val proxyDomains = normalizeDomains(settings.proxyDomains)
         val blockedDomains = normalizeDomains(settings.blockedDomains)
 
         val mode = normalizeMode(settings.routingMode)
@@ -30,20 +31,11 @@ object RoutingPolicyCompiler {
         require(enabledRuleSets.size <= 20) { "Можно включить не более 20 удалённых rule-set" }
         val rules = JSONArray()
 
-        val hasDomainMatchers = directDomains.isNotEmpty() || blockedDomains.isNotEmpty() ||
+        val hasDomainMatchers = directDomains.isNotEmpty() || proxyDomains.isNotEmpty() || blockedDomains.isNotEmpty() ||
             effectiveRouteRules(settings).any { it.domains.isNotEmpty() }
         if (settings.sniffingEnabled && (hasDomainMatchers || settings.quicMode != "proxy")) {
             rules.put(JSONObject().put("action", "sniff"))
         }
-        if (settings.quicMode != "proxy") {
-            val quicRule = JSONObject().put("protocol", JSONArray().put("quic"))
-            when (settings.quicMode) {
-                "direct" -> quicRule.put("action", "route").put("outbound", "direct")
-                "reject" -> quicRule.put("action", "reject")
-            }
-            rules.put(quicRule)
-        }
-
         val ipRulesExist = effectiveRouteRules(settings).any { it.ipCidrs.isNotEmpty() }
         if (ipRulesExist && settings.domainStrategy == "ip_on_demand") {
             rules.put(JSONObject().put("action", "resolve").put("strategy", settings.dnsStrategy))
@@ -71,6 +63,22 @@ object RoutingPolicyCompiler {
                     .put("action", "route")
                     .put("outbound", "direct")
             )
+        }
+        if (proxyDomains.isNotEmpty()) {
+            rules.put(
+                JSONObject()
+                    .put("domain_suffix", JSONArray(proxyDomains))
+                    .put("action", "route")
+                    .put("outbound", finalOutbound)
+            )
+        }
+        if (settings.quicMode != "proxy") {
+            val quicRule = JSONObject().put("protocol", JSONArray().put("quic"))
+            when (settings.quicMode) {
+                "direct" -> quicRule.put("action", "route").put("outbound", "direct")
+                "reject" -> quicRule.put("action", "reject")
+            }
+            rules.put(quicRule)
         }
         if (ipRulesExist && settings.domainStrategy == "ip_if_non_match") {
             rules.put(JSONObject().put("action", "resolve").put("strategy", settings.dnsStrategy))

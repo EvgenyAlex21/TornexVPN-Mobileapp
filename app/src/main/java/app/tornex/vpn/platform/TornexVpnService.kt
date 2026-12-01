@@ -2,6 +2,7 @@ package app.tornex.vpn.platform
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Intent
 import android.content.ComponentName
 import android.service.quicksettings.TileService
@@ -61,6 +62,14 @@ class TornexVpnService : VpnService() {
     private var sessionRxBytes = 0L
     private var sessionTxBytes = 0L
     @Volatile private var notificationBaseText: String = "Tornex VPN"
+    @Volatile private var isPaused: Boolean = false
+
+    override fun onCreate() {
+        super.onCreate()
+        val preferences = getSharedPreferences(PREFERENCES, MODE_PRIVATE)
+        isPaused = preferences.getBoolean(PREF_PAUSED, false)
+        autoReconnectEnabled = preferences.getBoolean(PREF_AUTO_RECONNECT, true)
+    }
 
     override fun onBind(intent: Intent?): IBinder? =
         if (intent?.action == SERVICE_INTERFACE) super.onBind(intent) else null
@@ -69,10 +78,21 @@ class TornexVpnService : VpnService() {
         when (intent?.action) {
             ACTION_STOP -> {
                 userRequestedStop = true
-                activeAttemptId = null 
+                isPaused = false
+                getSharedPreferences(PREFERENCES, MODE_PRIVATE).edit().putBoolean(PREF_PAUSED, false).apply()
+                activeAttemptId = null
                 cancelPendingReconnect(clearSavedConfig = true)
                 worker.execute { stopEngine(STATE_DISCONNECTED, "VPN отключён пользователем", stopService = true) }
                 return START_NOT_STICKY
+            }
+            ACTION_PAUSE_TOGGLE -> {
+                if (!promoteForStartCommand(
+                        startId,
+                        if (isPaused) "Tornex: возобновление VPN…" else "Tornex: приостановка VPN…"
+                    )
+                ) return START_NOT_STICKY
+                worker.execute { togglePauseState() }
+                return START_STICKY
             }
             ACTION_SET_AUTO_RECONNECT -> {
                 autoReconnectEnabled = intent.getBooleanExtra(EXTRA_AUTO_RECONNECT, true)
@@ -80,19 +100,17 @@ class TornexVpnService : VpnService() {
                     .putBoolean(PREF_AUTO_RECONNECT, autoReconnectEnabled)
                     .apply()
                 if (!autoReconnectEnabled) {
-                    cancelPendingReconnect(clearSavedConfig = runtime == null && !startInProgress.get())
-                    if (runtime == null && !startInProgress.get()) {
+                    cancelPendingReconnect(clearSavedConfig = runtime == null && !startInProgress.get() && !isPaused)
+                    if (runtime == null && !startInProgress.get() && !isPaused) {
                         sendState(STATE_FAILED, "Автоматическое восстановление отключено пользователем")
                         stopForeground(STOP_FOREGROUND_REMOVE)
                         stopSelf()
                         return START_NOT_STICKY
                     }
                 }
-                return if (runtime != null || startInProgress.get()) START_STICKY else START_NOT_STICKY
+                return if (runtime != null || startInProgress.get() || isPaused) START_STICKY else START_NOT_STICKY
             }
             ACTION_START -> {
-                // startForegroundService() must be paired with startForeground() before
-                // this branch can return, including duplicate/already-running requests.
                 if (!promoteForStartCommand(startId, "Подготовка VPN-туннеля…")) {
                     intent.getStringExtra(EXTRA_CONFIG_FILE)?.let { VpnConfigFile.delete(this, it) }
                     return START_NOT_STICKY
@@ -114,6 +132,8 @@ class TornexVpnService : VpnService() {
                     return START_STICKY
                 }
                 userRequestedStop = false
+                isPaused = false
+                getSharedPreferences(PREFERENCES, MODE_PRIVATE).edit().putBoolean(PREF_PAUSED, false).apply()
                 retriesScheduled = 0
                 cancelPendingReconnect(clearSavedConfig = true)
                 autoReconnectEnabled = intent.getBooleanExtra(EXTRA_AUTO_RECONNECT, true)
@@ -137,6 +157,7 @@ class TornexVpnService : VpnService() {
                     connectionLifecycle.onPermissionResult(attemptId, permissionGranted)
                     if (!permissionGranted) throw IllegalStateException("Системное разрешение VPN не предоставлено")
                     sendState(STATE_STARTING, "Запуск VPN-движка")
+                    updateNotification("Tornex: запуск VPN…")
                     val configName = configFileForCleanup
                         ?: throw IllegalArgumentException("Временная конфигурация VPN отсутствует")
                     worker.execute { startEngine(configName, startId, attemptId) }
@@ -154,10 +175,18 @@ class TornexVpnService : VpnService() {
                 return START_STICKY
             }
             null -> {
-                // Android may recreate a sticky foreground service with a null intent.
-                // Enter foreground before reading encrypted state or doing any recovery work.
                 if (!promoteForStartCommand(startId, "Восстановление VPN после перезапуска…")) {
                     return START_NOT_STICKY
+                }
+                val preferences = getSharedPreferences(PREFERENCES, MODE_PRIVATE)
+                if (preferences.getBoolean(PREF_PAUSED, false)) {
+                    isPaused = true
+                    val saved = loadSelectedConfigFromVault()
+                    lastConfig = saved
+                    reconnectConfig = saved
+                    sendState(STATE_PAUSED, "VPN приостановлен. Нажмите «Возобновить» в уведомлении.")
+                    updateNotification("Tornex: VPN приостановлен")
+                    return START_STICKY
                 }
                 if (restoreAfterProcessRestart(startId)) return START_STICKY
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -337,11 +366,84 @@ class TornexVpnService : VpnService() {
         startEngineWithConfig(config, 0, attemptId)
     }
 
+    private fun togglePauseState() {
+        if (isPaused) resumePausedEngine() else pauseActiveEngine()
+    }
+
+    private fun pauseActiveEngine() {
+        if (isPaused || runtime == null || startInProgress.get()) return
+        val config = lastConfig ?: reconnectConfig
+        if (config.isNullOrBlank()) {
+            updateNotification("Tornex: нет сохранённой конфигурации для паузы")
+            return
+        }
+
+        isPaused = true
+        userRequestedStop = false
+        lastConfig = config
+        reconnectConfig = config
+        cancelPendingReconnect(clearSavedConfig = false)
+        activeAttemptId = null
+
+        val stopAttemptId = connectionLifecycle.beginStop()
+        val current = runtime
+        runtime = null
+        runCatching { current?.close() }
+            .onFailure { Log.w(TAG, "Error pausing libbox runtime (${it.javaClass.simpleName})") }
+        if (stopAttemptId != null) connectionLifecycle.onNativeStopped(stopAttemptId)
+        stopTrafficMonitor()
+        VpnConfigFile.delete(this, null)
+        sendState(STATE_PAUSED, "VPN приостановлен пользователем")
+        updateNotification("Tornex: VPN приостановлен")
+    }
+
+    private fun resumePausedEngine() {
+        if (!isPaused || startInProgress.get()) return
+        val config = loadSelectedConfigFromVault() ?: lastConfig ?: reconnectConfig
+        if (config.isNullOrBlank()) {
+            updateNotification("Tornex: не удалось восстановить конфигурацию — откройте приложение")
+            sendState(STATE_PAUSED, "Не найдена сохранённая конфигурация. Откройте приложение и выберите сервер.")
+            return
+        }
+        if (prepare(this) != null) {
+            updateNotification("Tornex: требуется разрешение Android VPN")
+            sendState(STATE_PAUSED, "Android отозвал разрешение VPN. Откройте приложение и подтвердите разрешение.")
+            return
+        }
+        if (!startInProgress.compareAndSet(false, true)) return
+        val attemptId = connectionLifecycle.beginAttempt()
+        if (attemptId == null) {
+            startInProgress.set(false)
+            updateNotification("Tornex: не удалось начать возобновление")
+            return
+        }
+        if (!connectionLifecycle.onPermissionResult(attemptId, granted = true)) {
+            startInProgress.set(false)
+            updateNotification("Tornex: разрешение VPN не подтверждено")
+            return
+        }
+
+        isPaused = false
+        userRequestedStop = false
+        activeAttemptId = attemptId
+        lastConfig = config
+        reconnectConfig = config
+        getSharedPreferences(PREFERENCES, MODE_PRIVATE).edit().putBoolean(PREF_PAUSED, false).apply()
+        sendState(STATE_STARTING, "Возобновление VPN")
+        updateNotification("Tornex: возобновление VPN…")
+        try {
+            startEngineWithConfig(config, 0, attemptId)
+        } finally {
+            startInProgress.set(false)
+        }
+    }
+
     private fun restoreAfterProcessRestart(startId: Int): Boolean {
         val preferences = getSharedPreferences(PREFERENCES, MODE_PRIVATE)
         val systemAlwaysOn = isAndroidAlwaysOnConfigured()
-        val shouldResume = systemAlwaysOn || (preferences.getBoolean(PREF_WAS_ACTIVE, false) &&
-            preferences.getBoolean(PREF_AUTO_RECONNECT, true))
+        val shouldResume = !preferences.getBoolean(PREF_PAUSED, false) &&
+            (systemAlwaysOn || (preferences.getBoolean(PREF_WAS_ACTIVE, false) &&
+                preferences.getBoolean(PREF_AUTO_RECONNECT, true)))
         if (!shouldResume || userRequestedStop) return false
 
         return runCatching {
@@ -378,8 +480,29 @@ class TornexVpnService : VpnService() {
     private fun loadReconnectConfigFromVault(): String? = runCatching {
         val snapshot = EncryptedProfileStore(noBackupFilesDir).load()
         if (!snapshot.settings.autoReconnect && !isAndroidAlwaysOnConfigured()) return@runCatching null
-        val selected = snapshot.nodes.firstOrNull { it.id == snapshot.selectedNodeId }
-            ?: snapshot.nodes.firstOrNull()
+        val activeNodes = snapshot.nodes.filter { node ->
+            val subscription = snapshot.subscriptions.firstOrNull { it.id == node.subscriptionId }
+                ?: snapshot.subscriptions.firstOrNull { node.id in it.nodeIds }
+            subscription == null || subscription.enabled
+        }
+        val selected = if (snapshot.settings.connectToLastUsed) {
+            activeNodes.firstOrNull { it.id == snapshot.selectedNodeId }
+        } else {
+            activeNodes.firstOrNull()
+        } ?: return@runCatching null
+        SingBoxConfigBuilder.build(selected, snapshot.settings)
+    }.getOrNull()
+
+    private fun loadSelectedConfigFromVault(): String? = runCatching {
+        val snapshot = EncryptedProfileStore(noBackupFilesDir).load()
+        val activeNodes = snapshot.nodes.filter { node ->
+            val subscription = snapshot.subscriptions.firstOrNull { it.id == node.subscriptionId }
+                ?: snapshot.subscriptions.firstOrNull { node.id in it.nodeIds }
+            subscription == null || subscription.enabled
+        }
+        val selectedById = snapshot.selectedNodeId?.let { id -> activeNodes.firstOrNull { it.id == id } }
+        val selected = selectedById
+            ?: (if (!snapshot.settings.connectToLastUsed) activeNodes.firstOrNull() else null)
             ?: return@runCatching null
         SingBoxConfigBuilder.build(selected, snapshot.settings)
     }.getOrNull()
@@ -406,7 +529,11 @@ class TornexVpnService : VpnService() {
         lastConfig = null
         stopTrafficMonitor()
         VpnConfigFile.delete(this, null)
-        if (state == STATE_DISCONNECTED) cancelPendingReconnect(clearSavedConfig = true)
+        if (state == STATE_DISCONNECTED) {
+            isPaused = false
+            getSharedPreferences(PREFERENCES, MODE_PRIVATE).edit().putBoolean(PREF_PAUSED, false).apply()
+            cancelPendingReconnect(clearSavedConfig = true)
+        }
         sendState(state, message)
         if (stopService) {
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -595,11 +722,6 @@ class TornexVpnService : VpnService() {
         return "Причина: ${root.javaClass.simpleName}" + if (text.isNotBlank()) " — $text" else ""
     }
 
-    /**
-     * Satisfies the startForegroundService() deadline synchronously on the service
-     * main thread. This must run before ACTION_START / null-intent paths can return
-     * or perform potentially slow recovery work.
-     */
     private fun promoteForStartCommand(startId: Int, initialText: String): Boolean {
         return try {
             ensureNotificationChannel()
@@ -642,14 +764,49 @@ class TornexVpnService : VpnService() {
         getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification(finalText))
     }
 
-    private fun buildNotification(text: String) = NotificationCompat.Builder(this, CHANNEL_ID)
-        .setSmallIcon(R.drawable.ic_launcher)
-        .setContentTitle(getString(R.string.app_name))
-        .setContentText(text)
-        .setCategory(NotificationCompat.CATEGORY_SERVICE)
-        .setOngoing(true)
-        .setOnlyAlertOnce(true)
-        .build()
+    private fun buildNotification(text: String): android.app.Notification {
+        val state = getSharedPreferences(PREFERENCES, MODE_PRIVATE)
+            .getString(PREF_STATE, STATE_DISCONNECTED) ?: STATE_DISCONNECTED
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_tornex)
+            .setContentTitle(getString(R.string.app_name))
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+
+        when (state) {
+            STATE_PAUSED -> builder.addAction(
+                android.R.drawable.ic_media_play,
+                "Возобновить",
+                serviceActionPendingIntent(ACTION_PAUSE_TOGGLE, REQUEST_PAUSE_TOGGLE)
+            )
+            STATE_TUN_READY -> builder.addAction(
+                android.R.drawable.ic_media_pause,
+                "Пауза",
+                serviceActionPendingIntent(ACTION_PAUSE_TOGGLE, REQUEST_PAUSE_TOGGLE)
+            )
+        }
+        if (state == STATE_PAUSED || state == STATE_STARTING || state == STATE_TUN_READY) {
+            builder.addAction(
+                android.R.drawable.ic_menu_close_clear_cancel,
+                "Отключить",
+                serviceActionPendingIntent(ACTION_STOP, REQUEST_STOP)
+            )
+        }
+        return builder.build()
+    }
+
+    private fun serviceActionPendingIntent(action: String, requestCode: Int): PendingIntent {
+        val intent = Intent(this, TornexVpnService::class.java).setAction(action)
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        return if (action == ACTION_PAUSE_TOGGLE) {
+            PendingIntent.getForegroundService(this, requestCode, intent, flags)
+        } else {
+            PendingIntent.getService(this, requestCode, intent, flags)
+        }
+    }
 
     private fun ensureNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -669,6 +826,7 @@ class TornexVpnService : VpnService() {
             .putString(PREF_MESSAGE, message.take(480))
             .putInt(PREF_PID, Process.myPid())
             .putBoolean(PREF_WAS_ACTIVE, state == STATE_STARTING || state == STATE_TUN_READY)
+            .putBoolean(PREF_PAUSED, state == STATE_PAUSED)
             .apply()
         sendBroadcast(Intent(ACTION_STATUS).setPackage(packageName).putExtra(EXTRA_STATE, state).putExtra(EXTRA_MESSAGE, message))
         runCatching { TileService.requestListeningState(this, ComponentName(this, TornexQuickSettingsTileService::class.java)) }
@@ -703,6 +861,7 @@ class TornexVpnService : VpnService() {
     companion object {
         const val ACTION_START = "app.tornex.vpn.action.START"
         const val ACTION_STOP = "app.tornex.vpn.action.STOP"
+        const val ACTION_PAUSE_TOGGLE = "app.tornex.vpn.action.PAUSE_TOGGLE"
         const val ACTION_STATUS = "app.tornex.vpn.action.STATUS"
         const val ACTION_TRAFFIC = "app.tornex.vpn.action.TRAFFIC"
         const val ACTION_LATENCY = "app.tornex.vpn.action.LATENCY"
@@ -729,6 +888,7 @@ class TornexVpnService : VpnService() {
         const val STATE_DISCONNECTED = "DISCONNECTED"
         const val STATE_STARTING = "STARTING"
         const val STATE_TUN_READY = VpnRuntimeStatus.TUN_READY
+        const val STATE_PAUSED = VpnRuntimeStatus.PAUSED
         @Deprecated("TUN creation is not proof of remote connectivity; use STATE_TUN_READY")
         const val STATE_CONNECTED = "CONNECTED"
         const val STATE_FAILED = "FAILED"
@@ -737,10 +897,13 @@ class TornexVpnService : VpnService() {
         const val PREF_MESSAGE = "message"
         const val PREF_PID = "service_pid"
         const val PREF_WAS_ACTIVE = "was_active"
+        const val PREF_PAUSED = "paused_by_user"
         const val PREF_AUTO_RECONNECT = "auto_reconnect"
         const val PREF_SHOW_SPEED_NOTIFICATION = "show_speed_notification"
         private const val CHANNEL_ID = "Tornex_vpn_status"
         private const val NOTIFICATION_ID = 7301
+        private const val REQUEST_PAUSE_TOGGLE = 7302
+        private const val REQUEST_STOP = 7303
         private const val TUN_WAIT_SECONDS = 12L
         private const val TAG = "TornexVpnService"
     }

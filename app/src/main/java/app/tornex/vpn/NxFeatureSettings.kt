@@ -172,14 +172,14 @@ private fun SubscriptionSettingsContent(settings: AppSettings, onSettingsChange:
             onChange = { onSettingsChange(settings.copy(notifyOnSubscriptionUpdate = it)) }
         )
         NxSwitchRow(
-            "Пинговать при открытии",
-            "Запустить endpoint-проверку после загрузки хранилища. Для GET/HEAD используйте отдельную проверку активного туннеля.",
+            "Проверять пинг при запуске",
+            "Автоматически выполнить endpoint-проверку всех серверов один раз после открытия приложения. Не запускается при выборе сервера или переходе между вкладками.",
             settings.pingOnLaunch,
             onChange = { onSettingsChange(settings.copy(pingOnLaunch = it)) }
         )
         NxSwitchRow(
             "Автопроверка серверов",
-            "Проверять серверы при запуске и после обновления подписок.",
+            "Автоматически проверять серверы при запуске и после каждого обновления подписки. Отключите, чтобы пинг запускался только вручную.",
             settings.autoPingServers,
             onChange = { onSettingsChange(settings.copy(autoPingServers = it)) }
         )

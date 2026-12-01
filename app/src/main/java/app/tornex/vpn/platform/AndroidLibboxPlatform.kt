@@ -55,8 +55,6 @@ internal class AndroidLibboxPlatform(private val service: VpnService) {
                 invokePlatform(proxy, method, args.orEmpty())
             } catch (error: Throwable) {
                 if (error is VirtualMachineError || error is ThreadDeath) throw error
-                // A Java exception escaping a gomobile callback can become a fatal Go
-                // panic. Log it and return a typed failure value instead of crossing JNI.
                 Log.e(TAG, "libbox PlatformInterface callback failed: ${method.name}", error)
                 callbackFailureValue(method)
             }
@@ -91,9 +89,6 @@ internal class AndroidLibboxPlatform(private val service: VpnService) {
                 null
             }
             "openTun" -> openTun(args.firstOrNull() ?: error("TunOptions отсутствует"))
-            // The gomobile PlatformInterface contract requires a non-null ConnectionOwner.
-            // Returning null here makes sing-box dereference a nil owner in
-            // platformInterfaceWrapper.FindConnectionOwner while processing DNS packets.
             "findConnectionOwner" -> findConnectionOwner(args)
             "startDefaultInterfaceMonitor" -> startMonitor(args.firstOrNull())
             "closeDefaultInterfaceMonitor" -> closeMonitor(args.firstOrNull())
@@ -117,9 +112,6 @@ internal class AndroidLibboxPlatform(private val service: VpnService) {
                 cancelLibboxNotification(identifier, typeId)
                 null
             }
-            // These APIs are optional for the Android VPN use case. Returning a neutral
-            // value is safer than throwing UnsupportedOperationException through the
-            // gomobile/JNI callback boundary into the Go runtime.
             "startNeighborMonitor", "closeNeighborMonitor", "checkPlatformShell" -> {
                 Log.d(TAG, "Optional libbox callback ignored on Android: ${method.name}")
                 null
@@ -141,11 +133,7 @@ internal class AndroidLibboxPlatform(private val service: VpnService) {
     }
 
     private fun callbackFailureValue(method: Method): Any? = when (method.name) {
-        // openTun returns an fd; -1 is the conventional invalid descriptor and is
-        // converted by sing-box into a tunnel-start error.
         "openTun" -> -1
-        // This gomobile method has a non-null object contract. A Java null becomes
-        // a nil *ConnectionOwner in Go and can panic in platformInterfaceWrapper.
         "findConnectionOwner" -> unknownConnectionOwner()
         else -> defaultCallbackValue(method.returnType)
     }
@@ -270,13 +258,6 @@ internal class AndroidLibboxPlatform(private val service: VpnService) {
         }
     }
 
-    /**
-     * Always returns a real gomobile ConnectionOwner object. The Go wrapper in
-     * sing-box dereferences the returned object without a nil check. In particular,
-     * ConnectivityManager.getConnectionOwnerUid() commonly returns -1 for DNS and
-     * short-lived UDP flows; returning Java null in that case becomes a Go nil pointer
-     * and was the direct cause of the panic seen in the device log.
-     */
     private fun unknownConnectionOwner(): Any {
         val ownerClass = Class.forName("io.nekohasekai.libbox.ConnectionOwner")
         val owner = ownerClass.getDeclaredConstructor().newInstance()

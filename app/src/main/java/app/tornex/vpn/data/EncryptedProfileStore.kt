@@ -23,8 +23,8 @@ class EncryptedProfileStore(private val directory: File) {
     private val ivSize = 12
 
     companion object {
-        private const val MAX_NODES = 2_000
-        private const val MAX_SUBSCRIPTIONS = 200
+        const val MAX_NODES = 2_000
+        const val MAX_SUBSCRIPTIONS = 200
         private const val MAX_NODE_CONFIG_BYTES = 1_048_576
         private const val MAX_VAULT_PLAINTEXT_BYTES = 16 * 1024 * 1024
         private const val MAX_VAULT_FILE_BYTES = MAX_VAULT_PLAINTEXT_BYTES + 64
@@ -200,7 +200,7 @@ class EncryptedProfileStore(private val directory: File) {
         require(snapshot.settings.selectedPackages.all { it.length in 3..255 }) {
             "В настройках маршрутизации найдено некорректное имя приложения"
         }
-        require(snapshot.settings.directDomains.size <= 200 && snapshot.settings.blockedDomains.size <= 200) {
+        require(snapshot.settings.directDomains.size <= 200 && snapshot.settings.proxyDomains.size <= 200 && snapshot.settings.blockedDomains.size <= 200) {
             "Слишком много доменных правил маршрутизации"
         }
         require(snapshot.settings.latencyTestUrl.length <= 2048) { "URL проверки задержки слишком длинный" }
@@ -279,7 +279,7 @@ class EncryptedProfileStore(private val directory: File) {
             require(ruleSet.format in setOf("binary", "source")) { "Поддерживаются только binary и source rule-set" }
             require(ruleSet.outbound in setOf("proxy", "direct", "block")) { "Некорректный маршрут rule-set" }
         }
-        require((snapshot.settings.directDomains + snapshot.settings.blockedDomains).all { it.length in 1..253 }) {
+        require((snapshot.settings.directDomains + snapshot.settings.proxyDomains + snapshot.settings.blockedDomains).all { it.length in 1..253 }) {
             "В настройках маршрутизации найден слишком длинный домен"
         }
         val estimatedBytes = snapshot.nodes.sumOf { node ->
@@ -345,6 +345,7 @@ class EncryptedProfileStore(private val directory: File) {
             put("routingMode", snapshot.settings.routingMode)
             put("selectedPackages", JSONArray(snapshot.settings.selectedPackages.distinct().take(500)))
             put("directDomains", JSONArray(snapshot.settings.directDomains.distinct().take(200)))
+            put("proxyDomains", JSONArray(snapshot.settings.proxyDomains.distinct().take(200)))
             put("blockedDomains", JSONArray(snapshot.settings.blockedDomains.distinct().take(200)))
             put("autoReconnect", snapshot.settings.autoReconnect)
             put("bypassLan", snapshot.settings.bypassLan)
@@ -522,7 +523,6 @@ class EncryptedProfileStore(private val directory: File) {
                 usage = usage,
                 webPageUrl = item.optString("webPageUrl").takeIf { value -> value.isNotBlank() && value != "null" },
                 pinned = item.optBoolean("pinned", false),
-                // Older vault snapshots have no enabled key, so preserve their previous all-enabled behavior.
                 enabled = item.optBoolean("enabled", true),
                 hideServers = item.optBoolean("hideServers", false),
                 allowInsecureTls = item.optBoolean("allowInsecureTls", false),
@@ -540,9 +540,6 @@ class EncryptedProfileStore(private val directory: File) {
         val settingsJson = root.optJSONObject("settings") ?: JSONObject()
         val storedPingSort = settingsJson.optString("pingResultSortOrder", "time").takeIf { it in setOf("time", "name") } ?: "time"
         val storedServerSort = normalizeStoredServerSortOrder(settingsJson.optString("serverSortOrder", "default"))
-        // Older builds stored the Ping-page sort separately. Migrate the old
-        // "name" preference into the actual server-list ordering when no
-        // explicit list-order setting was persisted.
         val effectiveServerSort = if (storedServerSort == "default" && storedPingSort == "name") "name" else storedServerSort
         val settings = AppSettings(
             dnsMode = normalizeStoredDnsMode(settingsJson.optString("dnsMode", "cloudflare")),
@@ -553,6 +550,7 @@ class EncryptedProfileStore(private val directory: File) {
                 }.distinct()
             },
             directDomains = readStringList(settingsJson.optJSONArray("directDomains"), 200) { it.matches(Regex("(?i)([a-z0-9-]+\\.)*[a-z0-9-]+")) },
+            proxyDomains = readStringList(settingsJson.optJSONArray("proxyDomains"), 200) { it.matches(Regex("(?i)([a-z0-9-]+\\.)*[a-z0-9-]+")) },
             blockedDomains = readStringList(settingsJson.optJSONArray("blockedDomains"), 200) { it.matches(Regex("(?i)([a-z0-9-]+\\.)*[a-z0-9-]+")) },
             autoReconnect = settingsJson.optBoolean("autoReconnect", true),
             bypassLan = settingsJson.optBoolean("bypassLan", true),
@@ -569,7 +567,6 @@ class EncryptedProfileStore(private val directory: File) {
             subscriptionUserAgent = settingsJson.optString("subscriptionUserAgent", "TornexVPN/1.0.0 Android")
                 .replace(Regex("[\\r\\n]"), " ").take(256).trim()
                 .let { stored ->
-                    // Migrate built-in defaults from older app builds, but keep a custom User-Agent.
                     if (stored.isBlank() || stored == "TornexVPN/0.28.1 Android" || stored == "TornexVPN/0.29.0 Android" || stored == "TornexVPN Android")
                         "TornexVPN/1.0.0 Android" else stored
                 },

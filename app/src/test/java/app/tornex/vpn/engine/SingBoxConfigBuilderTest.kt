@@ -252,6 +252,68 @@ PersistentKeepalive = 25
     }
 
     @Test
+    fun domainOverridesInBypassModeAllowSpecificSitesToEnterVpn() {
+        val profile = ProfileParser.parseLink(
+            "vless://11111111-1111-1111-1111-111111111111@edge.example:443?security=tls&sni=edge.example#Test"
+        )
+        val config = JSONObject(
+            SingBoxConfigBuilder.build(
+                profile,
+                AppSettings(
+                    routingMode = "exclude",
+                    selectedPackages = listOf("com.example.social"),
+                    proxyDomains = listOf("vk.ru"),
+                    directDomains = listOf("bank.example"),
+                    bypassLan = false
+                )
+            )
+        )
+        val tun = config.getJSONArray("inbounds").getJSONObject(0)
+        assertFalse("TUN must see bypassed apps when domain overrides are configured", tun.has("exclude_package"))
+        val rules = config.getJSONObject("route").getJSONArray("rules")
+        val vpnRule = (0 until rules.length()).map { rules.getJSONObject(it) }
+            .first { it.optJSONArray("domain_suffix")?.let { domains ->
+                (0 until domains.length()).any { index -> domains.optString(index) == "vk.ru" }
+            } == true }
+        assertEquals("tornex-urltest", vpnRule.getString("outbound"))
+        val appBypassRule = (0 until rules.length()).map { rules.getJSONObject(it) }
+            .first { it.optJSONArray("package_name")?.let { packages ->
+                (0 until packages.length()).any { index -> packages.optString(index) == "com.example.social" }
+            } == true }
+        assertEquals("direct", appBypassRule.getString("outbound"))
+    }
+
+    @Test
+    fun customJsonDomainOverridesTakePrecedenceOverAppBypassSelection() {
+        val custom = NodeProfile(
+            name = "Custom",
+            protocol = "JSON",
+            host = "",
+            port = 0,
+            rawConfig = """{"inbounds":[{"type":"tun","exclude_package":["com.example.social"]}],"outbounds":[{"type":"vless","tag":"proxy","server":"edge.example","server_port":443,"uuid":"11111111-1111-1111-1111-111111111111"},{"type":"direct","tag":"direct"}],"route":{"final":"proxy"}}"""
+        )
+        val config = JSONObject(
+            SingBoxConfigBuilder.build(
+                custom,
+                AppSettings(
+                    routingMode = "exclude",
+                    selectedPackages = listOf("com.example.social"),
+                    proxyDomains = listOf("vk.ru"),
+                    bypassLan = false
+                )
+            )
+        )
+        val tun = config.getJSONArray("inbounds").getJSONObject(0)
+        assertFalse(tun.has("exclude_package"))
+        val rules = config.getJSONObject("route").getJSONArray("rules")
+        val proxyDomainRule = (0 until rules.length()).map { rules.getJSONObject(it) }
+            .first { it.optJSONArray("domain_suffix")?.let { domains ->
+                (0 until domains.length()).any { index -> domains.optString(index) == "vk.ru" }
+            } == true }
+        assertEquals("tornex-urltest", proxyDomainRule.getString("outbound"))
+    }
+
+    @Test
     fun includeModeWithoutSelectedApplicationsCannotGenerateTunConfig() {
         val profile = ProfileParser.parseLink(
             "vless://11111111-1111-1111-1111-111111111111@edge.example:443?security=tls&sni=edge.example#Test"

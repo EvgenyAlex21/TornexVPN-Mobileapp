@@ -37,10 +37,19 @@ class TornexQuickSettingsTileService : TileService() {
         val state = getSharedPreferences(TornexVpnService.PREFERENCES, MODE_PRIVATE)
             .getString(TornexVpnService.PREF_STATE, TornexVpnService.STATE_DISCONNECTED)
         val active = state == TornexVpnService.STATE_TUN_READY || state == TornexVpnService.STATE_STARTING
+        val paused = state == TornexVpnService.STATE_PAUSED
         tile.state = if (active) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
         tile.label = "Tornex VPN"
-        tile.subtitle = if (active) "Подключено" else "Отключено"
-        tile.contentDescription = if (active) "Отключить VPN Tornex" else "Подключить VPN Tornex"
+        tile.subtitle = when {
+            active -> "Подключено"
+            paused -> "Пауза"
+            else -> "Отключено"
+        }
+        tile.contentDescription = when {
+            active -> "Отключить VPN Tornex"
+            paused -> "Возобновить VPN Tornex"
+            else -> "Подключить VPN Tornex"
+        }
         tile.updateTile()
     }
 }

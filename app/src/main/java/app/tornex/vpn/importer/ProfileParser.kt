@@ -98,7 +98,6 @@ object ProfileParser {
 
     private fun normalizeJsonProfile(source: JSONObject): JSONObject {
         if (XrayJsonConfigConverter.isXray(source)) {
-            // Validate supported Xray semantics during import, not later when Connect is tapped.
             XrayJsonConfigConverter.convert(source)
             return source
         }

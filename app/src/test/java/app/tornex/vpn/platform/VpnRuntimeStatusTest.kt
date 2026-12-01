@@ -33,6 +33,13 @@ class VpnRuntimeStatusTest {
         assertEquals(VpnRuntimeStatus.DISCONNECTED, result.state)
     }
 
+    @Test fun pausedStateSurvivesProcessNormalization() {
+        val sameProcess = VpnRuntimeStatus.normalizeForProcess("PAUSED", "paused", 7, 7)
+        val restartedProcess = VpnRuntimeStatus.normalizeForProcess("PAUSED", "paused", 7, 8)
+        assertEquals(VpnRuntimeStatus.PAUSED, sameProcess.state)
+        assertEquals(VpnRuntimeStatus.PAUSED, restartedProcess.state)
+    }
+
     @Test fun persistedMessageIsBounded() {
         val result = VpnRuntimeStatus.normalizeForProcess("FAILED", "x".repeat(500), 1, 2)
         assertEquals(VpnRuntimeStatus.FAILED, result.state)

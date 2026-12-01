@@ -112,6 +112,7 @@ object SnapshotDelta {
         routingMode = if (edited.routingMode != base.routingMode) edited.routingMode else latest.routingMode,
         selectedPackages = if (edited.selectedPackages != base.selectedPackages) edited.selectedPackages else latest.selectedPackages,
         directDomains = if (edited.directDomains != base.directDomains) edited.directDomains else latest.directDomains,
+        proxyDomains = if (edited.proxyDomains != base.proxyDomains) edited.proxyDomains else latest.proxyDomains,
         blockedDomains = if (edited.blockedDomains != base.blockedDomains) edited.blockedDomains else latest.blockedDomains,
         autoReconnect = if (edited.autoReconnect != base.autoReconnect) edited.autoReconnect else latest.autoReconnect,
         bypassLan = if (edited.bypassLan != base.bypassLan) edited.bypassLan else latest.bypassLan,

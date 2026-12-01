@@ -14,10 +14,6 @@ import java.util.Base64
 object SingBoxConfigBuilder {
     private const val PROXY_TAG = "proxy"
     private const val DNS_TAG = "remote-dns"
-    // The bundled libbox build enables with_gvisor, which makes sing-box default to
-    // the mixed stack. Current device logs show a nil-pointer panic in Mixed.Start.
-    // Use the system stack on Android unless a custom profile explicitly requests
-    // the standalone gVisor stack.
     private const val ANDROID_TUN_STACK = "system"
 
     fun build(profile: NodeProfile, settings: AppSettings = AppSettings()): String {
@@ -151,8 +147,12 @@ object SingBoxConfigBuilder {
             .apply {
                 when (mode) {
                     RoutingPolicyCompiler.MODE_INCLUDE -> put("include_package", JSONArray(packages))
-                    RoutingPolicyCompiler.MODE_EXCLUDE -> if (packages.isNotEmpty()) {
-                        put("exclude_package", JSONArray(packages))
+                    RoutingPolicyCompiler.MODE_EXCLUDE -> {
+                        val hasDomainOverrides = settings.directDomains.isNotEmpty() ||
+                            settings.proxyDomains.isNotEmpty() || settings.blockedDomains.isNotEmpty()
+                        if (packages.isNotEmpty() && !hasDomainOverrides) {
+                            put("exclude_package", JSONArray(packages))
+                        }
                     }
                 }
             }
@@ -181,10 +181,6 @@ object SingBoxConfigBuilder {
             }
         }
         tunInbounds.forEach { inbound ->
-            // Omitted stack defaults to "mixed" in this with_gvisor libbox build.
-            // Mixed is the goroutine family reported by the phone crash log. Avoid
-            // that path by selecting system explicitly; preserve an explicit gVisor
-            // choice from a user-supplied JSON profile.
             val configuredStack = inbound.optString("stack").trim().lowercase()
             if (configuredStack.isBlank() || configuredStack == "mixed") {
                 inbound.put("stack", ANDROID_TUN_STACK)
@@ -215,10 +211,16 @@ object SingBoxConfigBuilder {
                 }
                 RoutingPolicyCompiler.MODE_EXCLUDE -> {
                     inbound.remove("include_package")
-                    val merged = (0 until (inbound.optJSONArray("exclude_package")?.length() ?: 0))
-                        .map { inbound.optJSONArray("exclude_package")!!.optString(it) } + packages
-                    val excluded = RoutingPolicyCompiler.normalizePackageNames(merged)
+                    val configuredExclude = (0 until (inbound.optJSONArray("exclude_package")?.length() ?: 0))
+                        .map { inbound.optJSONArray("exclude_package")!!.optString(it) }
+                    val hasDomainOverrides = settings.directDomains.isNotEmpty() ||
+                        settings.proxyDomains.isNotEmpty() || settings.blockedDomains.isNotEmpty()
+                    val retainedCustomExclude = configuredExclude.filterNot { it in packages }
+                    val effectiveExclude = if (hasDomainOverrides) retainedCustomExclude
+                        else retainedCustomExclude + packages
+                    val excluded = RoutingPolicyCompiler.normalizePackageNames(effectiveExclude)
                     if (excluded.isNotEmpty()) inbound.put("exclude_package", JSONArray(excluded))
+                    else inbound.remove("exclude_package")
                 }
             }
         }

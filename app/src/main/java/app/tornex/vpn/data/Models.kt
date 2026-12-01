@@ -38,9 +38,7 @@ data class SubscriptionProfile(
     val keepExpanded: Boolean = false,
     val customRefreshIntervalMinutes: Int? = null,
     val supportUrl: String? = null,
-    /** User-editable note shown below the subscription card. */
     val description: String = "",
-    /** Whether nodes from this subscription participate in selection and connection. */
     val enabled: Boolean = true
 )
 
@@ -68,6 +66,7 @@ data class AppSettings(
     val routingMode: String = "all",
     val selectedPackages: List<String> = emptyList(),
     val directDomains: List<String> = emptyList(),
+    val proxyDomains: List<String> = emptyList(),
     val blockedDomains: List<String> = emptyList(),
     val autoReconnect: Boolean = true,
     val bypassLan: Boolean = true,
@@ -160,6 +159,7 @@ internal fun vpnRuntimeConfigChanged(previous: AppSettings, current: AppSettings
         previous.routingMode != current.routingMode ||
         previous.selectedPackages != current.selectedPackages ||
         previous.directDomains != current.directDomains ||
+        previous.proxyDomains != current.proxyDomains ||
         previous.blockedDomains != current.blockedDomains ||
         previous.bypassLan != current.bypassLan ||
         previous.sniffingEnabled != current.sniffingEnabled ||

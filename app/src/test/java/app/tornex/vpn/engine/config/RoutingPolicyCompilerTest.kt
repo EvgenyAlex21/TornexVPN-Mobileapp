@@ -88,6 +88,51 @@ class RoutingPolicyCompilerTest {
         assertEquals("direct", rules.getJSONObject(4).getString("outbound"))
     }
 
+    @Test
+    fun explicitDomainRoutingOverridesGenericQuicDirectMode() {
+        val rules = RoutingPolicyCompiler.buildRoute(
+            AppSettings(
+                proxyDomains = listOf("vk.ru"),
+                quicMode = "direct",
+                bypassLan = false
+            ),
+            "proxy"
+        ).getJSONArray("rules")
+        assertEquals("sniff", rules.getJSONObject(0).getString("action"))
+        val domainRule = rules.getJSONObject(1)
+        assertEquals("proxy", domainRule.getString("outbound"))
+        assertTrue((0 until domainRule.getJSONArray("domain_suffix").length()).any {
+            domainRule.getJSONArray("domain_suffix").getString(it) == "vk.ru"
+        })
+        assertEquals("direct", rules.getJSONObject(2).getString("outbound"))
+        assertTrue(rules.getJSONObject(2).getJSONArray("protocol").getString(0) == "quic")
+    }
+
+    @Test
+    fun explicitProxyDomainsAreRoutedThroughVpnBeforeAppSelection() {
+        val route = RoutingPolicyCompiler.buildRoute(
+            AppSettings(
+                routingMode = "exclude",
+                selectedPackages = listOf("com.example.social"),
+                directDomains = listOf("bank.example"),
+                proxyDomains = listOf("vk.ru", "example.net"),
+                bypassLan = false
+            ),
+            "proxy"
+        )
+        val rules = route.getJSONArray("rules")
+        assertEquals("sniff", rules.getJSONObject(0).getString("action"))
+        val directRule = rules.getJSONObject(1)
+        assertEquals("direct", directRule.getString("outbound"))
+        val proxyRule = rules.getJSONObject(2)
+        assertEquals("route", proxyRule.getString("action"))
+        assertEquals("proxy", proxyRule.getString("outbound"))
+        assertTrue((0 until proxyRule.getJSONArray("domain_suffix").length()).any {
+            proxyRule.getJSONArray("domain_suffix").getString(it) == "vk.ru"
+        })
+        assertEquals("direct", rules.getJSONObject(3).getString("outbound"))
+    }
+
     @Test fun parsesInternationalAndWildcardDomainsToAsciiSuffixes() {
         val domains = RoutingPolicyCompiler.parseDomainLines("*.пример.рф\nexample.com\nexample.com")
         assertEquals(2, domains.size)

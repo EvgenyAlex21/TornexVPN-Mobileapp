@@ -1,5 +1,13 @@
 package app.tornex.vpn
 
+import android.content.Context
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import android.content.res.Configuration
 
 import androidx.compose.foundation.background
@@ -46,6 +54,7 @@ import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -61,9 +70,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.platform.LocalConfiguration
@@ -76,6 +88,7 @@ import app.tornex.vpn.data.SubscriptionProfile
 import app.tornex.vpn.platform.TornexVpnService
 import android.os.Debug
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 private fun protocolColor(protocol: String): Color = when (protocol.uppercase()) {
     "VLESS" -> Nx.Violet
@@ -130,9 +143,10 @@ internal fun HomeScreen(
     onExportSelected: () -> Unit
 ) {
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
-    val selected = snapshot.nodes.firstOrNull { it.id == snapshot.selectedNodeId } ?: snapshot.nodes.firstOrNull()
+    val selected = snapshot.nodes.firstOrNull { it.id == snapshot.selectedNodeId }
     val connected = vpnStatus == TornexVpnService.STATE_TUN_READY
     val starting = vpnStatus == TornexVpnService.STATE_STARTING
+    val paused = vpnStatus == TornexVpnService.STATE_PAUSED
     val failed = vpnStatus == TornexVpnService.STATE_FAILED
     val accent = when {
         connected -> Nx.Green
@@ -141,7 +155,6 @@ internal fun HomeScreen(
         else -> Nx.Violet
     }
     Column(Modifier.fillMaxSize()) {
-        // Static brand bar: it remains visible while only the page content scrolls.
         Row(
             Modifier.fillMaxWidth()
                 .background(Nx.Bg.copy(alpha = 0.98f))
@@ -155,17 +168,17 @@ internal fun HomeScreen(
             Text("Tornex", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Nx.Text)
             Spacer(Modifier.weight(1f))
             NxPill(
-                when { connected -> "ONLINE"; starting -> "WAIT"; failed -> "ERROR"; else -> "OFFLINE" },
+                when { connected -> "ONLINE"; starting -> "WAIT"; paused -> "ПАУЗА"; failed -> "ERROR"; else -> "OFFLINE" },
                 accent
             )
         }
         if (pinConnectionButton) {
-            // Keep the connection control fixed; only the secondary actions and cards scroll.
             ConnectionPanel(
-                connected, starting, failed, connectionDuration, selected != null,
+                connected, starting, paused, failed, connectionDuration, selected != null,
                 connectionStyle == "compact" || isLandscape,
-                onConnect,
-                Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(top = 0.dp, bottom = 2.dp)
+                hasServers = snapshot.nodes.isNotEmpty(),
+                onConnect = onConnect,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(top = 0.dp, bottom = 2.dp)
             )
         }
         LazyColumn(
@@ -177,9 +190,11 @@ internal fun HomeScreen(
         if (!pinConnectionButton) {
             item {
                 ConnectionPanel(
-                    connected, starting, failed, connectionDuration, selected != null,
-                    connectionStyle == "compact" || isLandscape, onConnect,
-                    Modifier.fillMaxWidth()
+                    connected, starting, paused, failed, connectionDuration, selected != null,
+                    connectionStyle == "compact" || isLandscape,
+                    hasServers = snapshot.nodes.isNotEmpty(),
+                    onConnect = onConnect,
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
         }
@@ -189,7 +204,8 @@ internal fun HomeScreen(
                 onClick = onAutoSelect,
                 modifier = Modifier.fillMaxWidth(),
                 icon = Icons.Default.Speed,
-                enabled = autoSelectAvailable && !autoSelectRunning
+                enabled = autoSelectAvailable && !autoSelectRunning,
+                loading = autoSelectRunning
             )
         }
         if (failed && vpnMessage.isNotBlank()) {
@@ -202,7 +218,12 @@ internal fun HomeScreen(
         }
         item {
             if (selected == null) {
-                EmptyServerCard(onImport = onImport, onImportFile = onImportFile)
+                EmptyServerCard(
+                    onImport = onImport,
+                    onImportFile = onImportFile,
+                    hasServers = snapshot.nodes.isNotEmpty(),
+                    onOpenServers = onOpenServers
+                )
             } else {
                 NxCard(onClick = onOpenServers) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -225,7 +246,12 @@ internal fun HomeScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         TextButton(onClick = onProbeSelected, enabled = !selectedProbeRunning) {
-                            Text(if (selectedProbeRunning) "Проверка…" else "Проверить", color = Nx.Cyan, fontWeight = FontWeight.SemiBold)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                if (selectedProbeRunning) {
+                                    CircularProgressIndicator(Modifier.size(14.dp), color = Nx.Cyan, strokeWidth = 2.dp)
+                                }
+                                Text(if (selectedProbeRunning) "Проверка…" else "Проверить", color = Nx.Cyan, fontWeight = FontWeight.SemiBold)
+                            }
                         }
                         if (selectedPingMs != null && selectedPingMs > 0L) NxPill("Узел ${selectedPingMs} мс", Nx.Green)
                         if (selectedTunnelPingMs != null && selectedTunnelPingMs > 0L) NxPill("Через VPN ${selectedTunnelPingMs} мс", Nx.Cyan)
@@ -321,10 +347,12 @@ private fun MemoryMonitorCard() {
 private fun ConnectionPanel(
     connected: Boolean,
     starting: Boolean,
+    paused: Boolean,
     failed: Boolean,
     connectionDuration: String?,
     hasSelectedServer: Boolean,
     compact: Boolean,
+    hasServers: Boolean,
     onConnect: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -335,7 +363,7 @@ private fun ConnectionPanel(
         }
         PowerButton(connected = connected, starting = starting, failed = failed, compact = compact, onClick = onConnect)
         Text(
-            when { connected -> "Подключено"; starting -> "Подключение…"; failed -> "Не удалось подключиться"; else -> "Не подключено" },
+            when { connected -> "Подключено"; starting -> "Подключение…"; paused -> "Приостановлено"; failed -> "Не удалось подключиться"; else -> "Не подключено" },
             fontSize = if (compact) 20.sp else 24.sp,
             fontWeight = FontWeight.Bold,
             color = Nx.Text
@@ -344,7 +372,9 @@ private fun ConnectionPanel(
             when {
                 connected -> "Системный туннель создан"
                 starting -> "Запускаем ядро sing-box"
+                paused -> "Нажмите кнопку, чтобы возобновить VPN"
                 failed -> "Нажмите кнопку, чтобы повторить"
+                !hasSelectedServer && hasServers -> "Выберите сервер во вкладке «Серверы»"
                 !hasSelectedServer -> "Сначала добавьте сервер"
                 else -> "Нажмите, чтобы подключиться"
             },
@@ -389,7 +419,12 @@ private fun StatTile(title: String, value: String, modifier: Modifier) {
 }
 
 @Composable
-private fun EmptyServerCard(onImport: () -> Unit, onImportFile: () -> Unit) {
+private fun EmptyServerCard(
+    onImport: () -> Unit,
+    onImportFile: () -> Unit,
+    hasServers: Boolean = false,
+    onOpenServers: () -> Unit = {}
+) {
     NxCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)).background(Nx.Violet.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
@@ -397,14 +432,25 @@ private fun EmptyServerCard(onImport: () -> Unit, onImportFile: () -> Unit) {
             }
             Spacer(Modifier.width(12.dp))
             Column {
-                Text("Серверов пока нет", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = Nx.Text)
-                Text("Ссылка, подписка или файл конфигурации", fontSize = 12.sp, color = Nx.Muted)
+                Text(
+                    if (hasServers) "Сервер не выбран" else "Серверов пока нет",
+                    fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = Nx.Text
+                )
+                Text(
+                    if (hasServers) "Выберите сервер во вкладке «Серверы», чтобы подключиться или проверить его."
+                    else "Ссылка, подписка или файл конфигурации",
+                    fontSize = 12.sp, color = Nx.Muted
+                )
             }
         }
         Spacer(Modifier.height(14.dp))
-        NxPrimaryButton("Добавить сервер или подписку", onImport, Modifier.fillMaxWidth(), icon = Icons.Default.Add)
-        Spacer(Modifier.height(8.dp))
-        NxGhostButton("Импорт из файла", onImportFile, Modifier.fillMaxWidth(), icon = Icons.Default.FolderOpen)
+        if (hasServers) {
+            NxPrimaryButton("Открыть список серверов", onOpenServers, Modifier.fillMaxWidth(), icon = Icons.Default.Router)
+        } else {
+            NxPrimaryButton("Добавить сервер или подписку", onImport, Modifier.fillMaxWidth(), icon = Icons.Default.Add)
+            Spacer(Modifier.height(8.dp))
+            NxGhostButton("Импорт из файла", onImportFile, Modifier.fillMaxWidth(), icon = Icons.Default.FolderOpen)
+        }
     }
 }
 
@@ -442,6 +488,7 @@ internal fun ServersScreen(
     allowCollapseSubscriptions: Boolean = true,
     onUpdateSubscription: (SubscriptionProfile) -> Unit = {},
     onRefreshSubscription: (SubscriptionProfile) -> Unit = {},
+    refreshingSubscriptionId: String? = null,
     onPingSubscription: (SubscriptionProfile) -> Unit = {},
     onDeleteSubscription: (SubscriptionProfile) -> Unit = {},
     focusSubscriptionId: String? = null,
@@ -453,7 +500,10 @@ internal fun ServersScreen(
     val networkFiltered = queryFiltered.filter { node ->
         !filterProfilesByNetwork || matchesCurrentNetworkProfile(node.name, currentNetworkType)
     }
-    var protocolFilter by remember { mutableStateOf("all") }
+    val context = LocalContext.current
+    val uiPreferences = remember(context) { context.getSharedPreferences("Tornex_ui_preferences", Context.MODE_PRIVATE) }
+    var protocolFilter by remember(uiPreferences) { mutableStateOf(uiPreferences.getString("servers_protocol_filter", "all") ?: "all") }
+    LaunchedEffect(protocolFilter) { uiPreferences.edit().putString("servers_protocol_filter", protocolFilter).apply() }
     val protocolFiltered = networkFiltered.filter { node ->
         val protocol = node.protocol.lowercase().replace("_", "").replace("-", "")
         when (protocolFilter) {
@@ -489,49 +539,61 @@ internal fun ServersScreen(
     }
     fun applyNodeSort(nodes: List<NodeProfile>): List<NodeProfile> =
         if (sortMode == "none") nodes else nodes.sortedWith(order)
-    val sections = snapshot.subscriptions.sortedByDescending { it.pinned }.mapNotNull { sub ->
-        val list = applyNodeSort(filtered.filter { node -> node.id in sub.nodeIds || node.subscriptionId == sub.id })
-        if (list.isEmpty() && sub.enabled && !sub.hideServers && sub.id != focusSubscriptionId) null else sub to list
-    }
-    val linkedNodeIds = snapshot.subscriptions.flatMapTo(HashSet()) { it.nodeIds }
-    val knownSubscriptionIds = snapshot.subscriptions.map { it.id }.toSet()
-    val standalone = applyNodeSort(filtered.filter { node ->
-        node.id !in linkedNodeIds && (node.subscriptionId == null || node.subscriptionId !in knownSubscriptionIds)
-    })
     val measured = snapshot.nodes.count { it.id in pingMsByNode }
     var managementMenuExpanded by remember { mutableStateOf(false) }
     var subscriptionMenuId by remember { mutableStateOf<String?>(null) }
-    var collapsedSubscriptionIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var collapsedSubscriptionIds by remember(uiPreferences) {
+        mutableStateOf(uiPreferences.getStringSet("servers_collapsed_subscriptions", emptySet())?.toSet().orEmpty())
+    }
+    LaunchedEffect(collapsedSubscriptionIds) {
+        uiPreferences.edit().putStringSet("servers_collapsed_subscriptions", collapsedSubscriptionIds.toSet()).apply()
+    }
+    fun setCollapsedSubscriptions(next: Set<String>) {
+        collapsedSubscriptionIds = next
+        uiPreferences.edit().putStringSet("servers_collapsed_subscriptions", next.toSet()).apply()
+    }
     val selectedNode = snapshot.nodes.firstOrNull { it.id == snapshot.selectedNodeId }
     val selectedSubscription = selectedNode?.let { selected ->
         snapshot.subscriptions.firstOrNull { it.id == selected.subscriptionId || selected.id in it.nodeIds }
     }
-    val selectedHiddenBySubscription = selectedSubscription?.let { !it.enabled || it.hideServers } == true
-    val selectedCollapsedBySubscription = selectedSubscription?.let { subscription ->
-        subscription.enabled && !subscription.hideServers && allowCollapseSubscriptions &&
-            !subscription.keepExpanded && subscription.id in collapsedSubscriptionIds
-    } == true
-    val selectedOutsideReasons = selectedNode?.let { selected ->
-        buildList {
-            if (queryFiltered.none { it.id == selected.id }) add("поиска")
-            if (networkFiltered.none { it.id == selected.id }) add("фильтра сети")
-            if (protocolFiltered.none { it.id == selected.id }) add("фильтра протокола")
-            if (filtered.none { it.id == selected.id }) add("фильтра задержки")
-            if (selectedHiddenBySubscription) add("отключённой или скрытой подписки")
-            if (selectedCollapsedBySubscription) add("свёрнутой подписки")
-        }
-    }.orEmpty()
-    val selectedOutsideFilters = selectedNode?.takeIf { selectedOutsideReasons.isNotEmpty() }
+    val selectedVisibleWithGroup = selectedNode?.takeIf { selected ->
+        val group = selectedSubscription
+        group == null || (group.enabled && !group.hideServers &&
+            (!allowCollapseSubscriptions || group.keepExpanded || group.id !in collapsedSubscriptionIds))
+    }
+    val visibleNodeIds = filtered.mapTo(HashSet()) { it.id }
+    selectedVisibleWithGroup?.let { visibleNodeIds += it.id }
+    val visibleFiltered = snapshot.nodes.filter { it.id in visibleNodeIds }
+    val sections = snapshot.subscriptions.sortedByDescending { it.pinned }.mapNotNull { sub ->
+        val list = applyNodeSort(visibleFiltered.filter { node -> node.id in sub.nodeIds || node.subscriptionId == sub.id })
+        if (list.isEmpty() && sub.enabled && !sub.hideServers && sub.id != focusSubscriptionId) null else sub to list
+    }
+    val linkedNodeIds = snapshot.subscriptions.flatMapTo(HashSet()) { it.nodeIds }
+    val knownSubscriptionIds = snapshot.subscriptions.map { it.id }.toSet()
+    val standalone = applyNodeSort(visibleFiltered.filter { node ->
+        node.id !in linkedNodeIds && (node.subscriptionId == null || node.subscriptionId !in knownSubscriptionIds)
+    })
     var editingSubscription by remember { mutableStateOf<SubscriptionProfile?>(null) }
     var filterDialogOpen by remember { mutableStateOf(false) }
     var highlightedSubscriptionId by remember { mutableStateOf<String?>(null) }
-    val listState = rememberLazyListState()
+    val maxRestorableIndex = (snapshot.nodes.size + snapshot.subscriptions.size + 16).coerceAtLeast(0)
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = uiPreferences.getInt("servers_scroll_index", 0).coerceIn(0, maxRestorableIndex),
+        initialFirstVisibleItemScrollOffset = uiPreferences.getInt("servers_scroll_offset", 0).coerceIn(0, 10_000)
+    )
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
+            .distinctUntilChanged()
+            .collect { (index, offset) ->
+                uiPreferences.edit().putInt("servers_scroll_index", index).putInt("servers_scroll_offset", offset).apply()
+            }
+    }
 
     LaunchedEffect(focusSubscriptionId) {
         val targetId = focusSubscriptionId ?: return@LaunchedEffect
         val targetSection = sections.indexOfFirst { it.first.id == targetId }
         if (targetSection >= 0) {
-            var targetIndex = 5 + (if (filtered.isEmpty()) 1 else 0) + (if (selectedOutsideFilters != null) 1 else 0)
+            var targetIndex = 5 + (if (visibleFiltered.isEmpty()) 1 else 0)
             for (index in 0 until targetSection) {
                 val (previousSubscription, previousNodes) = sections[index]
                 val previousExpanded = previousSubscription.enabled && !previousSubscription.hideServers &&
@@ -616,7 +678,8 @@ internal fun ServersScreen(
                 onClick = onProbeAll,
                 modifier = Modifier.fillMaxWidth(),
                 enabled = snapshot.nodes.isNotEmpty() && !isProbingAll && probingNodeIds.isEmpty(),
-                icon = Icons.Default.Search
+                icon = Icons.Default.Search,
+                loading = isProbingAll || probingNodeIds.isNotEmpty()
             )
         }
         item {
@@ -639,34 +702,13 @@ internal fun ServersScreen(
                 }
             }
         }
-        selectedOutsideFilters?.let { selectedNode ->
-            item(key = "selected-outside-filters-${selectedNode.id}") {
-                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                    NxCard(borderColor = Nx.Cyan.copy(alpha = 0.55f), container = Nx.Cyan.copy(alpha = 0.07f), padding = 12) {
-                        Text("Выбранный сервер не попал в основную выдачу", color = Nx.Cyan, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
-                        Text(
-                            "Причина: ${selectedOutsideReasons.joinToString(", ")}. Сервер показан отдельно; фильтры, сортировка и основной список не сбрасываются.",
-                            color = Nx.Muted,
-                            fontSize = 10.sp
-                        )
-                    }
-                    ServerRow(
-                        selectedNode, true,
-                        { onSelect(selectedNode) }, { onFavorite(selectedNode) }, { newName -> onRename(selectedNode, newName) }, { onDelete(selectedNode) },
-                        selectedNode.id in probingNodeIds, isProbingAll || probingNodeIds.isNotEmpty(), probeResults[selectedNode.id], pingMsByNode[selectedNode.id], pingDisplayMode,
-                        { onProbe(selectedNode) }, { onQr(selectedNode) }, settingsScrollLongNames
-                    )
-                }
-            }
-        }
-        if (filtered.isEmpty()) {
+        if (visibleFiltered.isEmpty()) {
             item {
                 Column(Modifier.fillMaxWidth().padding(top = 48.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.Default.Router, null, tint = Nx.Muted, modifier = Modifier.size(44.dp))
                     Text(
                         when {
                             snapshot.nodes.isEmpty() -> "Серверов ещё нет"
-                            selectedOutsideFilters != null -> "Остальные серверы не соответствуют фильтрам"
                             queryFiltered.isEmpty() -> "Ничего не найдено"
                             networkFiltered.isEmpty() -> "Нет конфигураций для текущей сети ($currentNetworkType)"
                             else -> "Нет серверов с таким результатом ping"
@@ -674,7 +716,7 @@ internal fun ServersScreen(
                         fontWeight = FontWeight.SemiBold, color = Nx.Text
                     )
                     Text(
-                        if (selectedOutsideFilters != null) "Выбранный сервер показан отдельно выше. Измените поиск или фильтр, чтобы увидеть остальные." else "VLESS, VMess, Trojan, Shadowsocks, Hysteria2, TUIC, AnyTLS, SOCKS и WireGuard .conf",
+                        "VLESS, VMess, Trojan, Shadowsocks, Hysteria2, TUIC, AnyTLS, SOCKS и WireGuard .conf",
                         color = Nx.Muted, fontSize = 12.sp
                     )
                 }
@@ -689,6 +731,7 @@ internal fun ServersScreen(
                 val activeChecks = allSubscriptionNodes.count { it.id in probingNodeIds }
                 NxCard(
                     padding = 12,
+                    modifier = Modifier.animateContentSize(tween(220, easing = FastOutSlowInEasing)),
                     borderColor = when {
                         highlightedSubscriptionId == subscription.id -> Nx.Cyan
                         subscription.pinned -> Nx.Violet.copy(alpha = 0.65f)
@@ -706,14 +749,13 @@ internal fun ServersScreen(
                                 TextButton(
                                     onClick = {
                                         if (subscription.hideServers) {
-                                            collapsedSubscriptionIds = collapsedSubscriptionIds - subscription.id
+                                            setCollapsedSubscriptions(collapsedSubscriptionIds - subscription.id)
                                             onUpdateSubscription(subscription.copy(hideServers = false))
                                         } else {
-                                            collapsedSubscriptionIds = if (subscription.id in collapsedSubscriptionIds) {
-                                                collapsedSubscriptionIds - subscription.id
-                                            } else {
-                                                collapsedSubscriptionIds + subscription.id
-                                            }
+                                            setCollapsedSubscriptions(
+                                                if (subscription.id in collapsedSubscriptionIds) collapsedSubscriptionIds - subscription.id
+                                                else collapsedSubscriptionIds + subscription.id
+                                            )
                                         }
                                     },
                                     modifier = Modifier.size(26.dp),
@@ -777,8 +819,13 @@ internal fun ServersScreen(
                                     maxLines = 1
                                 )
                             }
-                            IconButton(onClick = { onRefreshSubscription(subscription) }, modifier = Modifier.size(30.dp)) {
-                                Icon(Icons.Default.Refresh, contentDescription = "Обновить подписку ${subscription.name}", tint = Nx.Violet, modifier = Modifier.size(19.dp))
+                            val isRefreshing = refreshingSubscriptionId == subscription.id
+                            IconButton(onClick = { onRefreshSubscription(subscription) }, modifier = Modifier.size(30.dp), enabled = !isRefreshing) {
+                                if (isRefreshing) {
+                                    CircularProgressIndicator(Modifier.size(18.dp), color = Nx.Violet, strokeWidth = 2.dp)
+                                } else {
+                                    Icon(Icons.Default.Refresh, contentDescription = "Обновить подписку ${subscription.name}", tint = Nx.Violet, modifier = Modifier.size(19.dp))
+                                }
                             }
                             IconButton(
                                 onClick = { onPingSubscription(subscription) },
@@ -799,7 +846,7 @@ internal fun ServersScreen(
                                     DropdownMenuItem(text = { Text(if (subscription.pinned) "Открепить" else "Закрепить") }, onClick = { subscriptionMenuId = null; onUpdateSubscription(subscription.copy(pinned = !subscription.pinned)) })
                                     DropdownMenuItem(text = { Text(if (subscription.hideServers) "Показать серверы" else "Скрыть серверы") }, onClick = {
                                         subscriptionMenuId = null
-                                        if (subscription.hideServers) collapsedSubscriptionIds = collapsedSubscriptionIds - subscription.id
+                                        if (subscription.hideServers) setCollapsedSubscriptions(collapsedSubscriptionIds - subscription.id)
                                         onUpdateSubscription(subscription.copy(hideServers = !subscription.hideServers))
                                     })
                                     DropdownMenuItem(text = { Text(if (subscription.showOnHome) "Скрыть с главной" else "Показывать на главной") }, onClick = { subscriptionMenuId = null; onUpdateSubscription(subscription.copy(showOnHome = !subscription.showOnHome)) })
@@ -1035,8 +1082,20 @@ private fun ServerRow(
             IconButton(onClick = onFavorite) {
                 Icon(if (node.favorite) Icons.Default.Star else Icons.Default.StarBorder, "Избранное", tint = if (node.favorite) Nx.Amber else Nx.Muted)
             }
+            val probeTransition = rememberInfiniteTransition(label = "node-probe-${node.id}")
+            val probeRotation by probeTransition.animateFloat(
+                initialValue = 0f,
+                targetValue = 360f,
+                animationSpec = infiniteRepeatable(tween(800, easing = LinearEasing)),
+                label = "node-probe-rotation"
+            )
             IconButton(onClick = onProbe, enabled = !probeBusy) {
-                Icon(Icons.Default.Speed, contentDescription = "Проверить задержку узла", tint = if (probeBusy) Nx.Amber else Nx.Cyan)
+                Icon(
+                    Icons.Default.Speed,
+                    contentDescription = "Проверить задержку узла",
+                    tint = if (probeBusy) Nx.Amber else Nx.Cyan,
+                    modifier = Modifier.graphicsLayer { rotationZ = if (isProbing) probeRotation else 0f }
+                )
             }
             Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "Действия", tint = Nx.Muted) }

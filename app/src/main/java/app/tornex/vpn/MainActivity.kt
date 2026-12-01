@@ -11,6 +11,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.Icon
 import android.content.Context
+import android.content.SharedPreferences
 import android.content.BroadcastReceiver
 import android.content.IntentFilter
 import android.net.VpnService
@@ -28,6 +29,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -67,6 +69,7 @@ import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Store
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Tune
@@ -100,6 +103,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -360,7 +364,7 @@ private enum class BackupDialogMode { EXPORT, IMPORT }
 internal enum class SettingsPage { OVERVIEW, TRAFFIC, APP, PING, STATISTICS, URL_SCHEMES, TRAFFIC_RULES, ROUTE_RULES, GEO_RESOURCES, LOGS }
 
 private enum class Tab(val title: String) {
-    HOME("Главная"), SERVERS("Серверы"), ROUTING("Маршруты"), SETTINGS("Настройки")
+    HOME("Главная"), SERVERS("Серверы"), STORE("Магазин"), ROUTING("Маршруты"), SETTINGS("Настройки")
 }
 
 @Composable
@@ -374,6 +378,7 @@ private fun TornexApp(store: EncryptedProfileStore, initialImportText: String?, 
     TornexTheme(themeMode, fontScale, materialYouEnabled, hapticsEnabled) {
         TornexAppContent(
             store, initialImportText, initialControlAction, onImportIntentConsumed,
+            uiPreferences = uiPreferences,
             onThemeModeChanged = { mode ->
                 themeMode = mode
                 uiPreferences.edit().putString("theme_mode", mode).apply()
@@ -395,16 +400,23 @@ private fun TornexApp(store: EncryptedProfileStore, initialImportText: String?, 
 }
 
 @Composable
-private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: String?, initialControlAction: String?, onImportIntentConsumed: () -> Unit, onThemeModeChanged: (String) -> Unit, onFontScaleChanged: (Float) -> Unit, onMaterialYouChanged: (Boolean) -> Unit, onHapticsChanged: (Boolean) -> Unit) {
+private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: String?, initialControlAction: String?, onImportIntentConsumed: () -> Unit, uiPreferences: SharedPreferences, onThemeModeChanged: (String) -> Unit, onFontScaleChanged: (Float) -> Unit, onMaterialYouChanged: (Boolean) -> Unit, onHapticsChanged: (Boolean) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val tabStateHolder = rememberSaveableStateHolder()
     val snapshotWriteMutex = remember { VaultProcessLock.mutex }
     var snapshot by remember { mutableStateOf(AppSnapshot()) }
     var snapshotRevision by remember { mutableStateOf(0L) }
     var isLoaded by remember { mutableStateOf(false) }
     var vaultAvailable by remember { mutableStateOf(false) }
-    var activeTab by remember { mutableStateOf(Tab.HOME) }
-    var settingsPage by remember { mutableStateOf(SettingsPage.OVERVIEW) }
+    var activeTab by remember(uiPreferences) {
+        mutableStateOf(runCatching { Tab.valueOf(uiPreferences.getString("active_tab", Tab.HOME.name) ?: Tab.HOME.name) }.getOrDefault(Tab.HOME))
+    }
+    var settingsPage by remember(uiPreferences) {
+        mutableStateOf(runCatching { SettingsPage.valueOf(uiPreferences.getString("settings_page", SettingsPage.OVERVIEW.name) ?: SettingsPage.OVERVIEW.name) }.getOrDefault(SettingsPage.OVERVIEW))
+    }
+    LaunchedEffect(activeTab) { uiPreferences.edit().putString("active_tab", activeTab.name).apply() }
+    LaunchedEffect(settingsPage) { uiPreferences.edit().putString("settings_page", settingsPage.name).apply() }
     var logEntries by remember { mutableStateOf(TornexEventLog.load(context, 168)) }
     var currentNetworkType by remember(context) { mutableStateOf(detectPhysicalNetworkType(context)) }
     var pendingBulkAction by remember { mutableStateOf<String?>(null) }
@@ -412,7 +424,8 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
     var showEngineInfo by remember { mutableStateOf(false) }
     var importText by remember { mutableStateOf("") }
     var isImporting by remember { mutableStateOf(false) }
-    var searchText by remember { mutableStateOf("") }
+    var searchText by remember(uiPreferences) { mutableStateOf(uiPreferences.getString("servers_search", "") ?: "") }
+    LaunchedEffect(searchText) { uiPreferences.edit().putString("servers_search", searchText).apply() }
     var pendingExportContent by remember { mutableStateOf<String?>(null) }
     var qrBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var qrTitle by remember { mutableStateOf("") }
@@ -595,15 +608,45 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
         notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
-    /**
-     * Starts the selected VPN profile. [forcedNode] is used by auto-selection so that
-     * connectToLastUsed and list ordering cannot silently replace the candidate being tested.
-     * Returns false when no start request could be issued.
-     */
+    fun saveSnapshot(next: AppSnapshot) {
+        if (next.settings.themeMode != snapshot.settings.themeMode) onThemeModeChanged(next.settings.themeMode)
+        if (next.settings.uiFontScale != snapshot.settings.uiFontScale) onFontScaleChanged(next.settings.uiFontScale)
+        if (next.settings.materialYouEnabled != snapshot.settings.materialYouEnabled) onMaterialYouChanged(next.settings.materialYouEnabled)
+        if (next.settings.hapticsEnabled != snapshot.settings.hapticsEnabled) onHapticsChanged(next.settings.hapticsEnabled)
+        if (!vaultAvailable) {
+            notifyUser("Хранилище не открыто. Запись отключена, чтобы не перезаписать недоступные данные.")
+            return
+        }
+        val base = snapshot
+        val revision = snapshotRevision + 1L
+        snapshotRevision = revision
+        snapshot = next
+        scope.launch {
+            runCatching {
+                snapshotWriteMutex.withLock {
+                    withContext(Dispatchers.IO) {
+                        val latest = store.load()
+                        SnapshotDelta.rebase(base, next, latest).also(store::save)
+                    }
+                }
+            }.onSuccess { committed ->
+                if (snapshotRevision == revision) snapshot = committed
+            }.onFailure { notifyUser("Не удалось сохранить защищённое хранилище: ${it.message}") }
+        }
+    }
+
     fun connectVpn(forcedNode: NodeProfile? = null): Boolean {
-        if (snapshot.subscriptions.isNotEmpty() && snapshot.subscriptions.none { it.enabled }) {
-            notifyUser("Все подписки отключены. Для подключения включите хотя бы одну подписку на вкладке «Серверы»")
-            return false
+        if (forcedNode == null && vpnStatus == TornexVpnService.STATE_PAUSED) {
+            return try {
+                ContextCompat.startForegroundService(
+                    context,
+                    Intent(context, TornexVpnService::class.java).setAction(TornexVpnService.ACTION_PAUSE_TOGGLE)
+                )
+                true
+            } catch (error: Exception) {
+                notifyUser("Не удалось возобновить VPN: ${error.message ?: "ошибка Android"}")
+                false
+            }
         }
         val activeNodes = snapshot.nodes.filter { node ->
             val sourceSubscription = snapshot.subscriptions.firstOrNull { sub -> sub.id == node.subscriptionId }
@@ -613,25 +656,28 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
         val selected = if (forcedNode != null) {
             activeNodes.firstOrNull { it.id == forcedNode.id }
         } else if (snapshot.settings.connectToLastUsed) {
-            activeNodes.firstOrNull { it.id == snapshot.selectedNodeId } ?: activeNodes.firstOrNull()
+            activeNodes.firstOrNull { it.id == snapshot.selectedNodeId }
         } else {
             activeNodes.firstOrNull()
         }
         if (selected == null) {
             if (forcedNode != null) {
                 notifyUser("Выбранный для проверки сервер больше не активен")
-            } else if (snapshot.subscriptions.isNotEmpty() && snapshot.subscriptions.none { it.enabled }) {
-                notifyUser("Для подключения включите хотя бы одну подписку на вкладке «Серверы»")
-            } else if (snapshot.nodes.isNotEmpty() && snapshot.subscriptions.isNotEmpty()) {
+            } else if (snapshot.nodes.isNotEmpty() && snapshot.subscriptions.isNotEmpty() && activeNodes.isEmpty()) {
                 notifyUser("В активных подписках нет доступных серверов. Обновите подписку или включите другую.")
+            } else if (activeNodes.isNotEmpty()) {
+                notifyUser("Сначала выберите сервер на вкладке «Серверы»")
             } else {
-                notifyUser("Сначала импортируйте и выберите VPN-сервер")
+                notifyUser("Сначала импортируйте VPN-сервер")
             }
             return false
         }
         if (!vaultAvailable) {
             notifyUser("Защищённое хранилище недоступно; подключение заблокировано")
             return false
+        }
+        if (snapshot.selectedNodeId != selected.id) {
+            saveSnapshot(snapshot.copy(selectedNodeId = selected.id))
         }
         var startRequested = false
         runCatching {
@@ -745,15 +791,12 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
 
     fun recordProbeResult(nodeId: String, result: EndpointProbeResult) {
         probeResults = probeResults + (nodeId to result.toUiText())
-        // DNS resolution time is not a server ping, especially for UDP profiles.
-        // Persist only a real endpoint RTT (TCP connect or ICMP response).
         val measuredPing = result.latencyMillisOrNull()?.takeIf { it > 0L }
         pingMsByNode = if (measuredPing != null) pingMsByNode + (nodeId to measuredPing) else pingMsByNode - nodeId
         PingResultStore.save(context, pingMsByNode)
     }
 
     fun tunnelProbeUrls(): List<String> = listOf(
-        // Respect the user's configured HTTPS endpoint first, then use public fallbacks.
         snapshot.settings.pingTestUrl,
         "https://www.cloudflare.com/cdn-cgi/trace",
         "https://www.gstatic.com/generate_204",
@@ -767,8 +810,6 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
     }
 
     fun recordTunnelProbeResult(nodeId: String, result: app.tornex.vpn.diagnostics.TunnelHttpProbeResult) {
-        // Tunnel HTTP round-trip is a different metric from the endpoint connect time.
-        // Keep it separately so it cannot change the Servers list's ping filter or sort order.
         val measuredPing = result.elapsedMillis.coerceAtLeast(1L)
         tunnelRttMsByNode = tunnelRttMsByNode + (nodeId to measuredPing)
         PingResultStore.saveTunnel(context, tunnelRttMsByNode)
@@ -811,8 +852,6 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
             resolver = HostResolver { host -> network.getAllByName(host).toList() },
             connector = TcpConnector { address, port, timeoutMillis ->
                 java.net.Socket().use { socket ->
-                    // Bind before connect so an active VPN does not turn the endpoint RTT
-                    // into a measurement through that same VPN tunnel.
                     network.bindSocket(socket)
                     socket.connect(java.net.InetSocketAddress(address, port), timeoutMillis)
                 }
@@ -821,18 +860,16 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
     }
 
     fun startEndpointProbe(node: NodeProfile) {
-        // Per-node / speedometer checks always measure the endpoint itself.
-        // TCP sockets are bound to the physical network while VPN is active, keeping
-        // the endpoint connect time separate from the HTTPS round-trip through VPN.
         if (isProbingAll || probingNodeIds.isNotEmpty()) return
         probingNodeIds = probingNodeIds + node.id
         scope.launch {
             try {
                 val result = withContext(Dispatchers.IO) {
-                    when (snapshot.settings.pingMethod) {
-                        "icmp" -> EndpointProbe.probeIcmp(node, timeoutMillis = snapshot.settings.pingTimeoutSeconds * 1_000)
-                        "proxy_get", "proxy_head" -> throw IllegalStateException("GET/HEAD проверяет активный VPN-туннель. Для узла выберите TCP или ICMP.")
-                        else -> probeEndpointOnPhysicalNetwork(node)
+                    val vpnOwnsDefaultRoute = appTrafficUsesVpnNetwork()
+                    if (snapshot.settings.pingMethod == "icmp" && !vpnOwnsDefaultRoute) {
+                        EndpointProbe.probeIcmp(node, timeoutMillis = snapshot.settings.pingTimeoutSeconds * 1_000)
+                    } else {
+                        probeEndpointOnPhysicalNetwork(node)
                     }
                 }
                 recordProbeResult(node.id, result)
@@ -854,6 +891,8 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
             return
         }
         if (isProbingAll || probingNodeIds.isNotEmpty()) return
+        tunnelRttMsByNode = tunnelRttMsByNode - node.id
+        PingResultStore.saveTunnel(context, tunnelRttMsByNode)
         probingNodeIds = probingNodeIds + node.id
         scope.launch {
             try {
@@ -883,10 +922,6 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
     }
 
     fun startEndpointProbes(nodes: List<NodeProfile>) {
-        if (snapshot.settings.pingMethod in setOf("proxy_get", "proxy_head")) {
-            notifyUser("Proxy GET/HEAD проверяет активный VPN-туннель целиком. Откройте Настройки → Пинг и запустите тест туннеля.")
-            return
-        }
         val nodesToProbe = nodes.distinctBy { it.id }
         if (nodesToProbe.isEmpty() || isProbingAll || probingNodeIds.isNotEmpty()) return
         isProbingAll = true
@@ -900,7 +935,8 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                         try {
                             val result = semaphore.withPermit {
                                 withContext(Dispatchers.IO) {
-                                    if (snapshot.settings.pingMethod == "icmp") {
+                                    val vpnOwnsDefaultRoute = appTrafficUsesVpnNetwork()
+                                    if (snapshot.settings.pingMethod == "icmp" && !vpnOwnsDefaultRoute) {
                                         EndpointProbe.probeIcmp(node, timeoutMillis = snapshot.settings.pingTimeoutSeconds * 1_000)
                                     } else {
                                         probeEndpointOnPhysicalNetwork(node)
@@ -928,19 +964,13 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
     }
 
     fun startAllEndpointProbes() {
-        val eligible = if (snapshot.subscriptions.isEmpty()) {
-            snapshot.nodes
-        } else if (snapshot.subscriptions.none { it.enabled }) {
-            emptyList()
-        } else {
-            snapshot.nodes.filter { node ->
-                val source = snapshot.subscriptions.firstOrNull { it.id == node.subscriptionId }
-                    ?: snapshot.subscriptions.firstOrNull { node.id in it.nodeIds }
-                source == null || source.enabled
-            }
+        val eligible = snapshot.nodes.filter { node ->
+            val source = snapshot.subscriptions.firstOrNull { it.id == node.subscriptionId }
+                ?: snapshot.subscriptions.firstOrNull { node.id in it.nodeIds }
+            source == null || source.enabled
         }
         if (eligible.isEmpty()) {
-            notifyUser("Нет серверов для проверки: включите хотя бы одну подписку")
+            notifyUser("Нет активных серверов для проверки. Добавьте сервер или включите подписку.")
             return
         }
         startEndpointProbes(eligible)
@@ -990,34 +1020,7 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
         if (snapshotRevision == revision) snapshot = committed
     }
 
-    fun saveSnapshot(next: AppSnapshot) {
-        if (next.settings.themeMode != snapshot.settings.themeMode) onThemeModeChanged(next.settings.themeMode)
-        if (next.settings.uiFontScale != snapshot.settings.uiFontScale) onFontScaleChanged(next.settings.uiFontScale)
-        if (next.settings.materialYouEnabled != snapshot.settings.materialYouEnabled) onMaterialYouChanged(next.settings.materialYouEnabled)
-        if (next.settings.hapticsEnabled != snapshot.settings.hapticsEnabled) onHapticsChanged(next.settings.hapticsEnabled)
-        if (!vaultAvailable) {
-            notifyUser("Хранилище не открыто. Запись отключена, чтобы не перезаписать недоступные данные.")
-            return
-        }
-        val base = snapshot
-        val revision = snapshotRevision + 1L
-        snapshotRevision = revision
-        snapshot = next
-        scope.launch {
-            runCatching {
-                snapshotWriteMutex.withLock {
-                    withContext(Dispatchers.IO) {
-                        val latest = store.load()
-                        SnapshotDelta.rebase(base, next, latest).also(store::save)
-                    }
-                }
-            }.onSuccess { committed ->
-                if (snapshotRevision == revision) snapshot = committed
-            }.onFailure { notifyUser("Не удалось сохранить защищённое хранилище: ${it.message}") }
-        }
-    }
-
-    suspend fun importTextNow(raw: String) {
+    suspend fun importTextNow(raw: String, preferredName: String? = null, subscriptionDescription: String? = null) {
         require(vaultAvailable) { "Хранилище не открыто; импорт заблокирован ради сохранности данных" }
         val trimmed = raw.trim()
         require(trimmed.isNotEmpty()) { "Добавьте ссылку или текст конфигурации" }
@@ -1074,6 +1077,11 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
             return
         }
         val isSubscription = trimmed.startsWith("https://", ignoreCase = true)
+        if (isSubscription) {
+            val normalizedUrl = trimmed.trim().trimEnd('/')
+            val duplicate = snapshot.subscriptions.firstOrNull { it.url.trim().trimEnd('/').equals(normalizedUrl, ignoreCase = true) }
+            require(duplicate == null) { "Эта подписка уже добавлена: ${duplicate?.name ?: "найденная подписка"}" }
+        }
         val subscriptionId = if (isSubscription) UUID.randomUUID().toString() else null
         val fetched = if (isSubscription) {
             withContext(Dispatchers.IO) {
@@ -1088,25 +1096,41 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
             }
         } else null
         val body = fetched?.body ?: trimmed
-        val parsed = withContext(Dispatchers.Default) { ProfileParser.parseText(body) }
+        val parsed = withContext(Dispatchers.Default) { ProfileParser.parseText(body).distinctBy { it.rawConfig.trim() } }
+        require(parsed.isNotEmpty()) {
+            if (isSubscription) "Подписка недоступна: сервер вернул пустой файл или в нём нет поддерживаемых VPN-конфигураций"
+            else "В тексте не найдено поддерживаемых VPN-конфигураций"
+        }
         val importedNodes = if (subscriptionId != null) parsed.map { it.copy(subscriptionId = subscriptionId) } else parsed
         val newSubscription = if (subscriptionId != null) {
             SubscriptionProfile(
                 id = subscriptionId,
-                name = SubscriptionMetadataParser.suggestDisplayName(trimmed, body, snapshot.subscriptions.size + 1),
+                name = preferredName?.trim()?.take(120)?.takeIf { it.isNotBlank() }
+                    ?: SubscriptionMetadataParser.suggestDisplayName(trimmed, body, snapshot.subscriptions.size + 1),
                 url = trimmed,
                 nodeIds = importedNodes.map { it.id },
                 usage = fetched?.usage,
-                webPageUrl = fetched?.webPageUrl
+                webPageUrl = fetched?.webPageUrl,
+                description = subscriptionDescription?.trim()?.take(2_000).orEmpty()
             )
         } else null
         val next = snapshot.copy(
             nodes = snapshot.nodes + importedNodes,
             subscriptions = snapshot.subscriptions + listOfNotNull(newSubscription),
-            selectedNodeId = snapshot.selectedNodeId ?: importedNodes.firstOrNull()?.id
+            selectedNodeId = when {
+                snapshot.selectedNodeId != null -> snapshot.selectedNodeId
+                snapshot.nodes.isEmpty() -> importedNodes.firstOrNull()?.id
+                else -> null 
+            }
         )
+        require(next.nodes.size <= EncryptedProfileStore.MAX_NODES) {
+            "В хранилище допускается не более ${EncryptedProfileStore.MAX_NODES} серверов. Удалите часть конфигураций и повторите импорт."
+        }
+        require(next.subscriptions.size <= EncryptedProfileStore.MAX_SUBSCRIPTIONS) {
+            "В хранилище допускается не более ${EncryptedProfileStore.MAX_SUBSCRIPTIONS} подписок. Удалите ненужные подписки и повторите импорт."
+        }
         commitSnapshot(next)
-        notifyUser("Импортировано серверов: ${importedNodes.size}")
+        notifyUser(if (preferredName != null) "Подписка добавлена. Серверов: ${importedNodes.size}" else "Импортировано серверов: ${importedNodes.size}")
     }
 
     fun importFromClipboard() {
@@ -1152,8 +1176,12 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
     }
 
     fun selectNodeAndReconnect(node: NodeProfile, connectIfDisconnected: Boolean = false) {
-        if (snapshot.selectedNodeId == node.id && !connectIfDisconnected) return
         val wasActive = vpnStatus == TornexVpnService.STATE_TUN_READY || vpnStatus == TornexVpnService.STATE_STARTING
+        if (snapshot.selectedNodeId == node.id && !connectIfDisconnected) {
+            saveSnapshot(snapshot.copy(selectedNodeId = null))
+            if (wasActive) disconnectVpn()
+            return
+        }
         saveSnapshot(snapshot.copy(selectedNodeId = node.id))
         when {
             wasActive -> restartVpnOnCurrentSelection()
@@ -1181,7 +1209,6 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
         val nextSelectedId = when {
             nextSubscriptions.none { it.enabled } -> null
             disablingCurrent -> activeCandidates.firstOrNull()?.id
-            snapshot.selectedNodeId == null -> activeCandidates.firstOrNull()?.id
             else -> snapshot.selectedNodeId
         }
         saveSnapshot(snapshot.copy(subscriptions = nextSubscriptions, selectedNodeId = nextSelectedId))
@@ -1195,11 +1222,10 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
     }
 
     fun activeSubscriptionServerNodes(): List<NodeProfile> {
-        if (snapshot.subscriptions.none { it.enabled }) return emptyList()
         return snapshot.nodes.filter { node ->
             val source = snapshot.subscriptions.firstOrNull { it.id == node.subscriptionId }
                 ?: snapshot.subscriptions.firstOrNull { node.id in it.nodeIds }
-            source?.enabled == true
+            source == null || source.enabled
         }.distinctBy { it.id }
     }
 
@@ -1207,7 +1233,7 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
         if (isAutoSelectingServer || isProbingAll || probingNodeIds.isNotEmpty()) return
         val candidates = activeSubscriptionServerNodes()
         if (candidates.isEmpty()) {
-            notifyUser("Нет серверов в активных подписках. Включите подписку или обновите её.")
+            notifyUser("Нет доступных серверов для автовыбора. Добавьте сервер или включите подписку.")
             return
         }
         if (!vaultAvailable) {
@@ -1226,13 +1252,6 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
         probingNodeIds = candidates.mapTo(HashSet()) { it.id }
         val previousSelectedId = snapshot.selectedNodeId
 
-        fun clearSavedPing(nodeId: String) {
-            pingMsByNode = pingMsByNode - nodeId
-            tunnelRttMsByNode = tunnelRttMsByNode - nodeId
-            PingResultStore.save(context, pingMsByNode)
-            PingResultStore.saveTunnel(context, tunnelRttMsByNode)
-        }
-
         scope.launch {
             var successfulNode: NodeProfile? = null
             var successfulTunnelProbe: app.tornex.vpn.diagnostics.TunnelHttpProbeResult? = null
@@ -1248,39 +1267,39 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
             }
 
             fun restorePreviousSelection() {
-                // Restore the exact previous selection (including null). Otherwise the last
-                // failed candidate could remain selected after an unsuccessful auto-selection.
                 val restoreId = previousSelectedId?.takeIf { id -> snapshot.nodes.any { it.id == id } }
                 saveSnapshot(snapshot.copy(selectedNodeId = restoreId))
             }
 
             try {
-                // Preflight probes must run without an old VPN active; otherwise the
-                // app may measure all candidate endpoints through the previously selected server.
                 if (!waitUntilDisconnected()) {
                     notifyUser("Не удалось остановить текущий VPN перед автовыбором")
                     return@launch
                 }
 
-                // Stage 1: a fast endpoint check is only used to rank candidates.
-                // It does NOT mean that the proxy credentials or internet route work.
                 val semaphore = Semaphore(permits = 12)
                 val timeout = (snapshot.settings.pingTimeoutSeconds * 1_000).coerceIn(500, 2_500)
                 val endpointResults = candidates.map { node ->
                     async {
-                        val result = runCatching {
+                        val result = try {
                             semaphore.withPermit {
                                 withContext(Dispatchers.IO) {
                                     EndpointProbe.probe(node, timeoutMillis = timeout)
                                 }
                             }
-                        }.getOrElse { EndpointProbeResult.Failed("Проверка адреса не выполнена") }
-                        probeResults = probeResults + (node.id to result.toUiText())
-                        probingNodeIds = probingNodeIds - node.id
-                        probeAllProgress += 1
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            EndpointProbeResult.Failed("Проверка адреса не выполнена")
+                        }
                         node to result
                     }
                 }.awaitAll()
+                endpointResults.forEach { (node, result) ->
+                    recordProbeResult(node.id, result)
+                    probingNodeIds = probingNodeIds - node.id
+                    probeAllProgress += 1
+                }
 
                 val tcpRanked = endpointResults.mapNotNull { (node, result) ->
                     (result as? EndpointProbeResult.TcpReachable)
@@ -1289,8 +1308,6 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                         ?.let { node to it }
                 }.sortedBy { it.second }
 
-                // DNS-only results from UDP profiles are kept as fallback candidates,
-                // but DNS latency is never represented as a server ping.
                 val udpRanked = endpointResults.mapNotNull { (node, result) ->
                     if (result is EndpointProbeResult.DnsResolved) {
                         node to (pingMsByNode[node.id] ?: Long.MAX_VALUE)
@@ -1302,10 +1319,6 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                         ?: snapshot.subscriptions.firstOrNull { node.id in it.nodeIds }?.id
                         ?: "local"
 
-                // Interleave subscriptions by rank: test each active subscription's best
-                // candidate before trying its second, and keep every reachable candidate.
-                // This prevents a large subscription from starving a smaller one, while
-                // avoiding the old hard cap that could skip a working node after #24.
                 val rankedBySubscription = (tcpRanked + udpRanked)
                     .groupBy { subscriptionKey(it.first) }
                     .mapValues { (_, ranked) -> ranked.sortedBy { it.second } }
@@ -1327,9 +1340,6 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                     return@launch
                 }
 
-                // Stage 2: connect each candidate and verify HTTPS through the active VPN.
-                // A server is accepted only after Android routes this app through VPN and
-                // a real HTTPS request receives a 2xx response.
                 autoSelectTotal = orderedCandidates.size
                 probeAllProgress = 0
                 probingNodeIds = emptySet()
@@ -1352,6 +1362,8 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
 
                 for ((index, node) in orderedCandidates.withIndex()) {
                     probeAllProgress = index
+                    tunnelRttMsByNode = tunnelRttMsByNode - node.id
+                    PingResultStore.saveTunnel(context, tunnelRttMsByNode)
                     if (!waitUntilDisconnected()) {
                         abortReason = "Не удалось остановить предыдущий VPN-туннель. Проверка следующих серверов остановлена."
                         break
@@ -1359,15 +1371,11 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
 
                     saveSnapshot(snapshot.copy(selectedNodeId = node.id))
                     if (!connectVpn(forcedNode = node)) {
-                        clearSavedPing(node.id)
                         probeResults = probeResults + (node.id to "VPN не запущен: не удалось подготовить конфигурацию")
                         probeAllProgress = index + 1
                         continue
                     }
 
-                    // Do not accept the previous DISCONNECTED value as a start result.
-                    // startVpnService sets STARTING synchronously, but Android broadcasts can
-                    // arrive later; wait for an actual transition before waiting for a terminal state.
                     val observedStartState = withTimeoutOrNull(8_000L) {
                         snapshotFlow { vpnStatus }.first { it != TornexVpnService.STATE_DISCONNECTED }
                     }
@@ -1385,17 +1393,22 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                     if (startState == TornexVpnService.STATE_TUN_READY) {
                         val vpnRouteReady = waitForVpnNetwork()
                         if (vpnRouteReady) {
-                            val tunnelProbe = runCatching { verifyInternetThroughVpn() }.getOrNull()
+                            val tunnelProbe = try {
+                                verifyInternetThroughVpn()
+                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                null
+                            }
                             if (tunnelProbe != null && tunnelProbe.elapsedMillis > 0L) {
                                 successfulNode = node
                                 successfulTunnelProbe = tunnelProbe
+                                probeAllProgress = index + 1
                                 break
                             }
-                            clearSavedPing(node.id)
-                            probeResults = probeResults + (node.id to "VPN поднят, но HTTPS через него не отвечает")
+                                probeResults = probeResults + (node.id to "VPN поднят, но HTTPS через него не отвечает")
                         } else {
-                            clearSavedPing(node.id)
-                            probeResults = probeResults + (node.id to "Проверка из Tornex не попадает в VPN-маршрут")
+                                probeResults = probeResults + (node.id to "Проверка из Tornex не попадает в VPN-маршрут")
                             abortReason = "Автовыбор остановлен: Android не направляет само приложение Tornex через VPN. Проверьте «Маршруты»: добавьте Tornex в разрешённые приложения или уберите его из исключений."
                         }
                     } else {
@@ -1404,7 +1417,6 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                             null -> "тайм-аут запуска VPN"
                             else -> "туннель не создан"
                         }
-                        clearSavedPing(node.id)
                         probeResults = probeResults + (node.id to "VPN не прошёл запуск: $reason")
                     }
 
@@ -1416,11 +1428,13 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                     probeAllProgress = index + 1
                 }
 
-                if (successfulNode != null && successfulTunnelProbe != null) {
-                    val latency = successfulTunnelProbe!!.elapsedMillis.coerceAtLeast(1L)
-                    recordTunnelProbeResult(successfulNode!!.id, successfulTunnelProbe!!)
-                    saveSnapshot(snapshot.copy(selectedNodeId = successfulNode!!.id))
-                    notifyUser("Рабочий сервер найден: ${successfulNode!!.name} · VPN ${latency} мс. HTTPS-ответ получен через ${successfulTunnelProbe!!.host}.")
+                val chosenNode = successfulNode
+                val chosenTunnelProbe = successfulTunnelProbe
+                if (chosenNode != null && chosenTunnelProbe != null) {
+                    val latency = chosenTunnelProbe.elapsedMillis.coerceAtLeast(1L)
+                    recordTunnelProbeResult(chosenNode.id, chosenTunnelProbe)
+                    saveSnapshot(snapshot.copy(selectedNodeId = chosenNode.id))
+                    notifyUser("Рабочий сервер найден: ${chosenNode.name} · VPN ${latency} мс. HTTPS-ответ получен через ${chosenTunnelProbe.host}.")
                 } else {
                     restorePreviousSelection()
                     notifyUser(abortReason ?: "Не найден рабочий сервер: ни один кандидат не прошёл HTTPS-проверку через VPN")
@@ -1428,9 +1442,22 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                runCatching { restorePreviousSelection() }
                 notifyUser("Автовыбор не выполнен: ${error.message ?: "ошибка проверки"}")
             } finally {
+                if (successfulNode == null) {
+                    withContext(kotlinx.coroutines.NonCancellable) {
+                        if (vpnStatus != TornexVpnService.STATE_DISCONNECTED) {
+                            disconnectVpn()
+                            val stopped = withTimeoutOrNull(12_000L) {
+                                snapshotFlow { vpnStatus }.first { it == TornexVpnService.STATE_DISCONNECTED }
+                            } != null
+                            if (!stopped) {
+                                notifyUser("Не удалось подтвердить остановку пробного VPN после автовыбора")
+                            }
+                        }
+                        restorePreviousSelection()
+                    }
+                }
                 probingNodeIds = emptySet()
                 isProbingAll = false
                 isAutoSelectingServer = false
@@ -1491,7 +1518,8 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                 timeoutSeconds = snapshot.settings.subscriptionRequestTimeoutSeconds
             )
         }
-        val parsed = withContext(Dispatchers.Default) { ProfileParser.parseText(fetched.body).distinctBy { it.rawConfig } }
+        val parsed = withContext(Dispatchers.Default) { ProfileParser.parseText(fetched.body).distinctBy { it.rawConfig.trim() } }
+        require(parsed.isNotEmpty()) { "Подписка недоступна: сервер вернул пустой файл или формат не содержит поддерживаемых VPN-конфигураций" }
         val next = SubscriptionManager.mergeRefresh(
             snapshot,
             currentSubscription.id,
@@ -1499,6 +1527,9 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
             usage = fetched.usage,
             webPageUrl = fetched.webPageUrl
         )
+        require(next.nodes.size <= EncryptedProfileStore.MAX_NODES) {
+            "После обновления в хранилище будет ${next.nodes.size} серверов; лимит Tornex — ${EncryptedProfileStore.MAX_NODES}. Обновление не применено."
+        }
         commitSnapshot(next)
         if (next.settings.autoPingServers) startAllEndpointProbes()
         return next.subscriptions.first { it.id == currentSubscription.id }.nodeIds.size
@@ -1510,13 +1541,31 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
         if (subscriptions.isEmpty()) return
         scope.launch {
             var succeeded = 0
-            subscriptions.forEach { subscription ->
-                refreshingSubscriptionId = subscription.id
-                runCatching { refreshSubscriptionNow(subscription) }
-                    .onSuccess { succeeded++ }
+            val failed = mutableListOf<String>()
+            try {
+                subscriptions.forEach { subscription ->
+                    refreshingSubscriptionId = subscription.id
+                    try {
+                        refreshSubscriptionNow(subscription)
+                        succeeded++
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        failed += "${subscription.name}: ${error.message ?: "ошибка"}"
+                    }
+                }
+            } finally {
+                refreshingSubscriptionId = null
             }
-            refreshingSubscriptionId = null
-            notifyUser("Обновление подписок завершено: $succeeded из ${subscriptions.size}")
+            val summary = buildString {
+                append("Обновлено подписок: $succeeded из ${subscriptions.size}")
+                if (failed.isNotEmpty()) {
+                    append(". Не удалось: ")
+                    append(failed.take(2).joinToString("; "))
+                    if (failed.size > 2) append("; ещё ${failed.size - 2}")
+                }
+            }
+            notifyUser(summary)
         }
     }
 
@@ -1562,6 +1611,18 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
 
     suspend fun deleteNodeNow(node: NodeProfile) {
         require(vaultAvailable) { "Хранилище не открыто; удаление заблокировано" }
+        if (snapshot.selectedNodeId == node.id && (
+                vpnStatus == TornexVpnService.STATE_TUN_READY ||
+                    vpnStatus == TornexVpnService.STATE_STARTING ||
+                    vpnStatus == TornexVpnService.STATE_PAUSED
+            )
+        ) {
+            disconnectVpn()
+            val stopped = withTimeoutOrNull(12_000L) {
+                snapshotFlow { vpnStatus }.first { it == TornexVpnService.STATE_DISCONNECTED }
+            }
+            require(stopped != null) { "VPN не отключился; сервер не удалён, чтобы не оставить активное подключение к удалённой конфигурации" }
+        }
         commitSnapshot(SubscriptionManager.removeNode(snapshot, node.id))
         pingMsByNode = pingMsByNode - node.id
         tunnelRttMsByNode = tunnelRttMsByNode - node.id
@@ -1573,6 +1634,18 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
     suspend fun deleteSubscriptionNow(subscription: SubscriptionProfile) {
         require(vaultAvailable) { "Хранилище не открыто; удаление заблокировано" }
         val removedIds = snapshot.nodes.filter { it.subscriptionId == subscription.id || it.id in subscription.nodeIds }.map { it.id }.toSet()
+        if (snapshot.selectedNodeId in removedIds && (
+                vpnStatus == TornexVpnService.STATE_TUN_READY ||
+                    vpnStatus == TornexVpnService.STATE_STARTING ||
+                    vpnStatus == TornexVpnService.STATE_PAUSED
+            )
+        ) {
+            disconnectVpn()
+            val stopped = withTimeoutOrNull(12_000L) {
+                snapshotFlow { vpnStatus }.first { it == TornexVpnService.STATE_DISCONNECTED }
+            }
+            require(stopped != null) { "VPN не отключился; подписка не удалена, чтобы не оставить активное подключение к удалённой конфигурации" }
+        }
         commitSnapshot(SubscriptionManager.removeSubscription(snapshot, subscription.id))
         pingMsByNode = pingMsByNode - removedIds
         tunnelRttMsByNode = tunnelRttMsByNode - removedIds
@@ -1664,8 +1737,15 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                 subscriptionsAtLaunch.forEach { subscription ->
                     if (refreshingSubscriptionId == null) {
                         refreshingSubscriptionId = subscription.id
-                        runCatching { refreshSubscriptionNow(subscription) }
-                        refreshingSubscriptionId = null
+                        try {
+                            refreshSubscriptionNow(subscription)
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            notifyUser("Не удалось обновить ${subscription.name}: ${error.message ?: "ошибка загрузки"}")
+                        } finally {
+                            refreshingSubscriptionId = null
+                        }
                     }
                 }
             }
@@ -1714,8 +1794,6 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
     }
 
     val selectedNodeForProbe = snapshot.nodes.firstOrNull { it.id == snapshot.selectedNodeId }
-        ?: snapshot.nodes.firstOrNull()
-    // Server diagnostics are user-triggered; selecting a server or opening a tab must not start a ping.
 
     LaunchedEffect(initialImportText, isLoaded) {
         if (isLoaded && !initialImportText.isNullOrBlank()) {
@@ -1837,6 +1915,7 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
         listOf(
             NxNavItem("Главная", Icons.Default.Home),
             NxNavItem("Серверы", Icons.Default.Public),
+            NxNavItem("Магазин", Icons.Default.Store),
             NxNavItem("Маршруты", Icons.Default.Tune),
             NxNavItem("Настройки", Icons.Default.Settings)
         )
@@ -1857,7 +1936,9 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                     )
                 }
                 Box(Modifier.weight(1f).fillMaxHeight()) {
-                    when (activeTab) {
+                    Crossfade(targetState = activeTab, label = "app-main-navigation") { destination ->
+                        tabStateHolder.SaveableStateProvider(destination.name) {
+                        when (destination) {
                         Tab.HOME -> HomeScreen(
                             snapshot = snapshot,
                             onImport = { showImportDialog = true },
@@ -1874,7 +1955,7 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                             probeSummary = selectedNodeForProbe?.let { probeResults[it.id] },
                             selectedPingMs = selectedNodeForProbe?.let { pingMsByNode[it.id] },
                             selectedTunnelPingMs = selectedNodeForProbe?.let { tunnelRttMsByNode[it.id] },
-                            selectedProbeRunning = selectedNodeForProbe?.id in probingNodeIds,
+                            selectedProbeRunning = selectedNodeForProbe?.id?.let { it in probingNodeIds } == true,
                             onProbeSelected = { selectedNodeForProbe?.let { startSelectedServerCheck(it) } },
                             autoSelectRunning = isAutoSelectingServer,
                             autoSelectProgress = probeAllProgress,
@@ -1892,7 +1973,7 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                                 else connectVpn()
                             },
                             onExportSelected = {
-                                val selected = snapshot.nodes.firstOrNull { it.id == snapshot.selectedNodeId } ?: snapshot.nodes.firstOrNull()
+                                val selected = snapshot.nodes.firstOrNull { it.id == snapshot.selectedNodeId }
                                 if (selected == null) notifyUser("Сначала импортируйте сервер")
                                 else runCatching { SingBoxConfigBuilder.build(selected, snapshot.settings) }
                                     .onSuccess { content ->
@@ -1960,14 +2041,21 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                             onQr = { node -> showNodeQr(node) },
                             allowCollapseSubscriptions = snapshot.settings.allowCollapseSubscriptions,
                             onUpdateSubscription = { updated -> updateSubscription(updated) },
+                            refreshingSubscriptionId = refreshingSubscriptionId,
                             onRefreshSubscription = { subscription ->
                                 if (refreshingSubscriptionId == null) {
                                     refreshingSubscriptionId = subscription.id
                                     scope.launch {
-                                        runCatching { refreshSubscriptionNow(subscription) }
-                                            .onSuccess { count -> notifyUser("Подписка обновлена. Серверов: $count") }
-                                            .onFailure { error -> notifyUser("Не удалось обновить подписку: ${error.message}") }
-                                        refreshingSubscriptionId = null
+                                        try {
+                                            val count = refreshSubscriptionNow(subscription)
+                                            notifyUser("Подписка обновлена. Серверов: $count")
+                                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                            throw cancelled
+                                        } catch (error: Exception) {
+                                            notifyUser("Не удалось обновить подписку: ${error.message ?: "ошибка сети или формата"}")
+                                        } finally {
+                                            refreshingSubscriptionId = null
+                                        }
                                     }
                                 }
                             },
@@ -2008,6 +2096,23 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                             },
                             focusSubscriptionId = focusedSubscriptionId,
                             onSubscriptionFocusConsumed = { focusedSubscriptionId = null }
+                        )
+                        Tab.STORE -> SubscriptionStoreScreen(
+                            onImport = { profile, source ->
+                                importTextNow(
+                                    raw = source.url,
+                                    preferredName = "${profile.handle} · ${source.title}",
+                                    subscriptionDescription = "${profile.description}\nИсточник: ${profile.repositoryUrl}"
+                                )
+                                activeTab = Tab.SERVERS
+                            },
+                            onOpenUrl = { url ->
+                                runCatching {
+                                    val uri = android.net.Uri.parse(url)
+                                    require(uri.scheme.equals("https", true) && !uri.host.isNullOrBlank()) { "Недопустимая внешняя ссылка" }
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                                }.onFailure { notifyUser("Не удалось открыть ссылку: ${it.message}") }
+                            }
                         )
                         Tab.ROUTING -> RoutingScreen(
                             settings = snapshot.settings,
@@ -2097,10 +2202,7 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                                 TornexEventLog.clear(context); logEntries = emptyList(); Toast.makeText(context, "Журнал очищен", Toast.LENGTH_SHORT).show()
                             }) { settingsPage = SettingsPage.OVERVIEW }
                         }
-                    }
-                    if (!isLoaded) {
-                        Box(Modifier.fillMaxSize().background(Nx.Bg.copy(alpha = 0.85f)), contentAlignment = Alignment.Center) {
-                            Text("Открываем защищённое хранилище…", color = Nx.Muted)
+                        }
                         }
                     }
                 }
@@ -2393,7 +2495,10 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                         val nodes = snapshot.nodes.filterNot { it.id in removedIds }
                         val subscriptions = snapshot.subscriptions.map { sub -> sub.copy(nodeIds = sub.nodeIds.filterNot { it in removedIds }) }
                             .filter { it.nodeIds.isNotEmpty() }
-                        val selected = snapshot.selectedNodeId?.takeIf { it !in removedIds } ?: nodes.firstOrNull()?.id
+                        val selected = snapshot.selectedNodeId?.takeIf { it !in removedIds && nodes.any { node -> node.id == it } }
+                        if (snapshot.selectedNodeId != null && selected == null && (vpnStatus == TornexVpnService.STATE_TUN_READY || vpnStatus == TornexVpnService.STATE_STARTING)) {
+                            disconnectVpn()
+                        }
                         saveSnapshot(snapshot.copy(nodes = nodes, subscriptions = subscriptions, selectedNodeId = selected))
                         probeResults = probeResults - removedIds
                         pingMsByNode = pingMsByNode - removedIds

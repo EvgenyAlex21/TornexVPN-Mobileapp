@@ -78,8 +78,6 @@ internal class LibboxCommandRuntime(
         }
         commandServer = server
         invoke(server, "start")
-        // Connect the debug log subscriber before starting the profile so startup
-        // errors and native Go panics have a chance to reach logcat.
         startStatsClient(loader)
 
         val overrideType = Class.forName("io.nekohasekai.libbox.OverrideOptions", true, loader)

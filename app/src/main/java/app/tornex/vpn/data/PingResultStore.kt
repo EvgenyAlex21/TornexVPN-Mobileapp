@@ -3,7 +3,6 @@ package app.tornex.vpn.data
 import android.content.Context
 import org.json.JSONObject
 
-/** Stores non-sensitive endpoint latency measurements between app launches. */
 internal object PingResultStore {
     private const val PREFS = "Tornex_ping_results"
     private const val KEY_RESULTS = "latency_by_node"
