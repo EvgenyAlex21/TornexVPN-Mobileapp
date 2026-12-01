@@ -1359,6 +1359,7 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
         vpnPermissionGranted = true
 
         val settingsForSelection = snapshot.settings
+        val previousSelectedId = snapshot.selectedNodeId
         isAutoSelectingServer = true
         isProbingAll = true
         autoSelectTotal = candidates.size
@@ -1415,8 +1416,8 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                     return@launch
                 }
 
-                val randomizedCandidates = compatibleCandidates.shuffled()
-                autoSelectTotal = randomizedCandidates.size
+                val prioritizedCandidates = compatibleCandidates.sortedBy { pingMsByNode[it.id] ?: Long.MAX_VALUE }
+                autoSelectTotal = prioritizedCandidates.size
                 probeAllProgress = 0
                 probingNodeIds = emptySet()
 
@@ -1436,20 +1437,20 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                         )
                     }
 
-                for ((index, node) in randomizedCandidates.withIndex()) {
+                val candidateBatches = prioritizedCandidates.chunked(8)
+                var bestNode: NodeProfile? = null
+                var bestTunnelProbe: app.tornex.vpn.diagnostics.TunnelHttpProbeResult? = null
+
+                suspend fun testCandidateThroughTunnel(node: NodeProfile): app.tornex.vpn.diagnostics.TunnelHttpProbeResult? {
                     autoSelectCurrentNodeId = node.id
-                    probeAllProgress = index
                     if (!waitUntilDisconnected()) {
                         abortReason = "Не удалось остановить предыдущий VPN-туннель. Проверка следующих серверов остановлена."
-                        break
+                        return null
                     }
-
                     if (!connectVpn(forcedNode = node)) {
                         probeResults = probeResults + (node.id to "VPN не запущен: не удалось подготовить конфигурацию")
-                        probeAllProgress = index + 1
-                        continue
+                        return null
                     }
-
                     val observedStartState = withTimeoutOrNull(8_000L) {
                         snapshotFlow { vpnStatus }.first { it != TornexVpnService.STATE_DISCONNECTED }
                     }
@@ -1463,27 +1464,19 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                         }
                         else -> observedStartState
                     }
-
+                    var result: app.tornex.vpn.diagnostics.TunnelHttpProbeResult? = null
                     if (startState == TornexVpnService.STATE_TUN_READY) {
-                        val vpnRouteReady = waitForVpnNetwork()
-                        if (vpnRouteReady) {
-                            val tunnelProbe = try {
+                        if (waitForVpnNetwork()) {
+                            result = try {
                                 verifyInternetThroughVpn()
                             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                                 throw cancelled
                             } catch (_: Exception) {
                                 null
                             }
-                            if (tunnelProbe != null && tunnelProbe.elapsedMillis > 0L) {
-                                successfulNode = node
-                                successfulTunnelProbe = tunnelProbe
-                                probeAllProgress = index + 1
-                                break
-                            }
-                                probeResults = probeResults + (node.id to "VPN поднят, но HTTPS через него не отвечает")
                         } else {
-                                probeResults = probeResults + (node.id to "Проверка из Tornex не попадает в VPN-маршрут")
-                            abortReason = "Автовыбор остановлен: Android не направляет само приложение Tornex через VPN. Проверьте «Маршруты»: добавьте Tornex в разрешённые приложения или уберите его из исключений."
+                            probeResults = probeResults + (node.id to "Проверка из Tornex не попадает в VPN-маршрут")
+                            abortReason = "Автовыбор остановлен: Android не направляет само приложение Tornex через VPN. Проверьте «Маршруты»."
                         }
                     } else {
                         val reason = when (startState) {
@@ -1493,13 +1486,72 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                         }
                         probeResults = probeResults + (node.id to "VPN не прошёл запуск: $reason")
                     }
-
+                    if (result == null && abortReason == null) {
+                        probeResults = probeResults + (node.id to "VPN поднят, но HTTPS через него не отвечает")
+                    }
                     if (!waitUntilDisconnected()) {
-                        abortReason = "Не удалось корректно остановить нерабочий сервер ${node.name}. Автовыбор прерван."
+                        abortReason = "Не удалось корректно остановить пробный VPN ${node.name}. Автовыбор прерван."
+                        return null
+                    }
+                    return result
+                }
+
+                var testedCandidates = 0
+                for (batch in candidateBatches) {
+                    var batchBestNode: NodeProfile? = null
+                    var batchBestProbe: app.tornex.vpn.diagnostics.TunnelHttpProbeResult? = null
+
+                    for (node in batch) {
+                        probeAllProgress = testedCandidates
+                        val tunnelProbe = testCandidateThroughTunnel(node)
+                        testedCandidates++
+                        if (tunnelProbe != null && tunnelProbe.elapsedMillis > 0L) {
+                            recordTunnelProbeResult(node.id, tunnelProbe)
+                            if (batchBestProbe == null || tunnelProbe.elapsedMillis < batchBestProbe!!.elapsedMillis) {
+                                batchBestNode = node
+                                batchBestProbe = tunnelProbe
+                            }
+                        }
+                        probeAllProgress = testedCandidates
+                        if (abortReason != null) break
+                    }
+
+                    if (abortReason != null) break
+
+                    if (batchBestNode != null && batchBestProbe != null) {
+                        bestNode = batchBestNode
+                        bestTunnelProbe = batchBestProbe
                         break
                     }
-                    if (abortReason != null) break
-                    probeAllProgress = index + 1
+                }
+
+                val fastestNode = bestNode
+                val fastestProbe = bestTunnelProbe
+                if (fastestNode != null && fastestProbe != null && abortReason == null) {
+                    autoSelectCurrentNodeId = fastestNode.id
+                    if (waitUntilDisconnected() && connectVpn(forcedNode = fastestNode)) {
+                        val observed = withTimeoutOrNull(8_000L) {
+                            snapshotFlow { vpnStatus }.first { it != TornexVpnService.STATE_DISCONNECTED }
+                        }
+                        val finalState = when (observed) {
+                            TornexVpnService.STATE_STARTING -> withTimeoutOrNull(18_000L) {
+                                snapshotFlow { vpnStatus }.first {
+                                    it == TornexVpnService.STATE_TUN_READY ||
+                                        it == TornexVpnService.STATE_FAILED ||
+                                        it == TornexVpnService.STATE_DISCONNECTED
+                                }
+                            }
+                            else -> observed
+                        }
+                        if (finalState == TornexVpnService.STATE_TUN_READY && waitForVpnNetwork()) {
+                            successfulNode = fastestNode
+                            successfulTunnelProbe = fastestProbe
+                        } else {
+                            abortReason = "Не удалось повторно подключиться к серверу с минимальной HTTPS-задержкой."
+                        }
+                    } else {
+                        abortReason = "Не удалось повторно подключиться к серверу с минимальной HTTPS-задержкой."
+                    }
                 }
 
                 val chosenNode = successfulNode
@@ -1538,6 +1590,10 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                             }
                         }
                     }
+                }
+                if (successfulNode == null) {
+                    val restoreId = previousSelectedId?.takeIf { id -> snapshot.nodes.any { it.id == id } }
+                    saveSnapshot(snapshot.copy(selectedNodeId = restoreId), confirmationMessage = null)
                 }
                 autoSelectCurrentNodeId = null
                 probingNodeIds = emptySet()
