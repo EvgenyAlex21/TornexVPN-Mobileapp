@@ -1,5 +1,7 @@
 package app.tornex.vpn
 
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -7,20 +9,28 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.ui.window.Dialog
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -33,7 +43,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -63,19 +75,18 @@ internal fun RoutingScreen(
     onOpenVpnSettings: () -> Unit
 ) {
     var appSearch by remember { mutableStateOf("") }
+    var appPickerOpen by remember { mutableStateOf(false) }
+    var appPickerSystemTab by remember { mutableStateOf(false) }
     var directDomainText by remember(settings.directDomains) { mutableStateOf(settings.directDomains.joinToString("\n")) }
     var blockedDomainText by remember(settings.blockedDomains) { mutableStateOf(settings.blockedDomains.joinToString("\n")) }
     var domainRuleError by remember { mutableStateOf<String?>(null) }
     val mode = RoutingPolicyCompiler.normalizeMode(settings.routingMode)
-    val filteredApps = apps.filter {
-        appSearch.isBlank() || it.label.contains(appSearch, ignoreCase = true) || it.packageName.contains(appSearch, ignoreCase = true)
-    }
     val modes = listOf(RoutingPolicyCompiler.MODE_ALL, RoutingPolicyCompiler.MODE_INCLUDE, RoutingPolicyCompiler.MODE_EXCLUDE)
     val dnsModes = listOf("cloudflare", "google", "quad9")
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 130.dp),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = nxScreenBottomPadding()),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item { NxScreenTitle("Маршруты", "Приложения, домены и DNS") }
@@ -91,13 +102,24 @@ internal fun RoutingScreen(
                 }
                 Text(
                     when (mode) {
-                        RoutingPolicyCompiler.MODE_INCLUDE -> "Через VPN пойдут только отмеченные приложения. Нужно выбрать хотя бы одно, иначе подключение не запустится."
-                        RoutingPolicyCompiler.MODE_EXCLUDE -> "Отмеченные приложения пойдут напрямую, остальные — через VPN."
+                        RoutingPolicyCompiler.MODE_INCLUDE -> "Через VPN пойдут только выбранные приложения."
+                        RoutingPolicyCompiler.MODE_EXCLUDE -> "Выбранные приложения пойдут напрямую, остальные — через VPN."
                         else -> "Весь трафик идёт через выбранный сервер, кроме локальных адресов при включённом обходе LAN."
                     },
                     fontSize = 12.sp,
                     color = Nx.Muted
                 )
+                if (mode != RoutingPolicyCompiler.MODE_ALL) {
+                    NxGhostButton(
+                        text = "Выбрать приложения · ${settings.selectedPackages.size}",
+                        onClick = { appPickerOpen = true },
+                        modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                        icon = Icons.Default.Apps
+                    )
+                    if (mode == RoutingPolicyCompiler.MODE_INCLUDE && settings.selectedPackages.isEmpty()) {
+                        Text("Выберите хотя бы одно приложение, иначе VPN не сможет запуститься.", color = Nx.Amber, fontSize = 11.sp)
+                    }
+                }
             }
         }
         item {
@@ -160,40 +182,6 @@ internal fun RoutingScreen(
                 }
             }
         }
-        if (mode != RoutingPolicyCompiler.MODE_ALL) {
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    NxSectionLabel("Приложения · ${settings.selectedPackages.size} выбрано")
-                    NxSearchField(appSearch, { appSearch = it }, "Поиск приложения", Icons.Default.Search)
-                }
-            }
-            if (apps.isEmpty()) {
-                item { Text("Не удалось получить список приложений. Проверьте ограничения Android.", color = Nx.Muted, fontSize = 12.sp) }
-            } else {
-                items(filteredApps, key = { "app-${it.packageName}" }) { app ->
-                    val checked = app.packageName in settings.selectedPackages
-                    NxCard(
-                        onClick = {
-                            val next = if (checked) settings.selectedPackages - app.packageName else settings.selectedPackages + app.packageName
-                            onSettingsChange(settings.copy(selectedPackages = next.distinct().take(500)))
-                        },
-                        padding = 12
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(app.label, fontWeight = FontWeight.Medium, color = Nx.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(app.packageName, color = Nx.Muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            Checkbox(
-                                checked = checked,
-                                onCheckedChange = null,
-                                colors = CheckboxDefaults.colors(checkedColor = Nx.Violet, uncheckedColor = Nx.Muted, checkmarkColor = Nx.Bg)
-                            )
-                        }
-                    }
-                }
-            }
-        }
         item {
             NxCard(borderColor = Nx.Amber.copy(alpha = 0.4f)) {
                 Text("Kill Switch — системная защита Android", fontWeight = FontWeight.SemiBold, color = Nx.Text)
@@ -205,41 +193,127 @@ internal fun RoutingScreen(
             }
         }
     }
+    if (appPickerOpen) {
+        val userApps = apps.filterNot { it.isSystem }
+        val systemApps = apps.filter { it.isSystem }
+        val categoryApps = if (appPickerSystemTab) systemApps else userApps
+        val filteredApps = categoryApps.filter {
+            appSearch.isBlank() || it.label.contains(appSearch, ignoreCase = true) || it.packageName.contains(appSearch, ignoreCase = true)
+        }
+        Dialog(onDismissRequest = { appPickerOpen = false }) {
+            Surface(
+                modifier = Modifier.fillMaxWidth().heightIn(max = 720.dp),
+                shape = RoundedCornerShape(26.dp),
+                color = Nx.Bg,
+                tonalElevation = 8.dp
+            ) {
+                Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Приложения", color = Nx.Text, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                            Text("Выбрано: ${settings.selectedPackages.size}", color = Nx.Muted, fontSize = 12.sp)
+                        }
+                        TextButton(onClick = { appPickerOpen = false }) { Text("Готово", color = Nx.Violet) }
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = !appPickerSystemTab,
+                            onClick = { appPickerSystemTab = false },
+                            label = { Text("Пользовательские · ${userApps.size}", fontSize = 11.sp) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        FilterChip(
+                            selected = appPickerSystemTab,
+                            onClick = { appPickerSystemTab = true },
+                            label = { Text("Системные · ${systemApps.size}", fontSize = 11.sp) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    NxSearchField(appSearch, { appSearch = it }, "Поиск приложения", Icons.Default.Search)
+                    if (filteredApps.isEmpty()) {
+                        Text(
+                            if (apps.isEmpty()) "Не удалось получить список приложений Android." else "В этой категории ничего не найдено.",
+                            color = Nx.Muted,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(vertical = 18.dp)
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 500.dp),
+                            contentPadding = PaddingValues(vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            items(filteredApps, key = { it.packageName }) { app ->
+                                val checked = app.packageName in settings.selectedPackages
+                                val toggle = {
+                                    val next = if (checked) settings.selectedPackages - app.packageName
+                                    else settings.selectedPackages + app.packageName
+                                    onSettingsChange(settings.copy(selectedPackages = next.distinct().take(500)))
+                                }
+                                NxCard(padding = 10) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().clickable(onClick = toggle),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (app.icon != null) {
+                                            Image(
+                                                bitmap = app.icon.asImageBitmap(),
+                                                contentDescription = null,
+                                                modifier = Modifier.size(38.dp).clip(RoundedCornerShape(10.dp))
+                                            )
+                                        } else {
+                                            Icon(Icons.Default.Apps, contentDescription = null, tint = Nx.Muted, modifier = Modifier.size(38.dp))
+                                        }
+                                        Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                                            Text(app.label, color = Nx.Text, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(app.packageName, color = Nx.Muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                        Checkbox(
+                                            checked = checked,
+                                            onCheckedChange = null,
+                                            colors = CheckboxDefaults.colors(checkedColor = Nx.Violet, uncheckedColor = Nx.Muted, checkmarkColor = Nx.Bg)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Text(
+                        if (mode == RoutingPolicyCompiler.MODE_INCLUDE) "Только отмеченные приложения идут через VPN."
+                        else "Отмеченные приложения обходят VPN.",
+                        color = Nx.Muted,
+                        fontSize = 10.sp,
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable
 internal fun SettingsScreen(
     snapshot: AppSnapshot,
-    refreshingSubscriptionId: String?,
     notificationsAllowed: Boolean,
     onRequestNotifications: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
     onSettingsChange: (AppSettings) -> Unit,
     onCreateBackup: () -> Unit,
     onRestoreBackup: () -> Unit,
-    onDeleteSubscription: (SubscriptionProfile) -> Unit,
-    onRefreshSubscription: (SubscriptionProfile) -> Unit,
     onOpenPage: (SettingsPage) -> Unit
 ) {
+    var showAboutDialog by remember { mutableStateOf(false) }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 130.dp),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = nxScreenBottomPadding()),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item { NxScreenTitle("Настройки", "Подписки, трафик, ядро и интерфейс") }
+        item { NxScreenTitle("Настройки", "Трафик, ядро, маршрутизация и интерфейс") }
         item {
             NxSectionLabel("Параметры")
-        }
-        item {
-            NxCard(onClick = { onOpenPage(SettingsPage.SUBSCRIPTIONS) }) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Настройки подписок", fontWeight = FontWeight.SemiBold, color = Nx.Text)
-                        Text("Автообновление, интервал, обновление при запуске", fontSize = 12.sp, color = Nx.Muted)
-                    }
-                    Text("›", color = Nx.Violet, fontSize = 24.sp)
-                }
-            }
         }
         item {
             NxCard(onClick = { onOpenPage(SettingsPage.TRAFFIC) }) {
@@ -340,50 +414,6 @@ internal fun SettingsScreen(
                 }
             }
         }
-        item { NxSectionLabel("Подписки") }
-        item {
-            NxCard {
-                NxSwitchRow(
-                    "Автообновление",
-                    if (snapshot.settings.autoRefreshSubscriptions) "Каждые ${(snapshot.settings.subscriptionRefreshIntervalMinutes / 60).coerceIn(1, 730)} ч при сети и неразряженной батарее" else "Выключено — обновляйте вручную",
-                    snapshot.settings.autoRefreshSubscriptions,
-                    onChange = { onSettingsChange(snapshot.settings.copy(autoRefreshSubscriptions = it)) },
-                    enabled = snapshot.subscriptions.isNotEmpty()
-                )
-            }
-        }
-        if (snapshot.subscriptions.isEmpty()) {
-            item { Text("Сохранённых подписок пока нет.", color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(start = 4.dp)) }
-        } else {
-            items(snapshot.subscriptions, key = { "s-${it.id}" }) { subscription ->
-                NxCard {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(subscription.name, fontWeight = FontWeight.SemiBold, color = Nx.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("${subscription.nodeIds.size} серверов · HTTPS", color = Nx.Muted, fontSize = 12.sp)
-                        }
-                        IconButton(onClick = { onRefreshSubscription(subscription) }, enabled = refreshingSubscriptionId == null) {
-                            Icon(Icons.Default.Refresh, "Обновить подписку", tint = if (refreshingSubscriptionId == subscription.id) Nx.Amber else Nx.Violet)
-                        }
-                        IconButton(onClick = { onDeleteSubscription(subscription) }, enabled = refreshingSubscriptionId == null) {
-                            Icon(Icons.Default.DeleteOutline, "Удалить подписку", tint = Nx.Red)
-                        }
-                    }
-                    SubscriptionUsageDetails(subscription.usage, subscription.webPageUrl, compact = false)
-                }
-            }
-        }
-        item {
-            NxCard {
-                NxSwitchRow(
-                    "Автопроверка серверов",
-                    if (snapshot.settings.autoPingServers) "Проверять все серверы при запуске и после обновления подписок" else "Выключено — проверяйте вручную на вкладке «Серверы»",
-                    snapshot.settings.autoPingServers,
-                    onChange = { onSettingsChange(snapshot.settings.copy(autoPingServers = it)) },
-                    enabled = snapshot.nodes.isNotEmpty()
-                )
-            }
-        }
         item { NxSectionLabel("Резервная копия") }
         item {
             NxCard {
@@ -416,10 +446,35 @@ internal fun SettingsScreen(
             }
         }
         item { NxSectionLabel("О приложении") }
-        item { InfoRow("Защита данных", "AES-256-GCM, ключ в Android Keystore, файл в noBackupFilesDir. Android Backup отключён.", "Включено") }
-        item { InfoRow("Передача данных", "Конфигурации не отправляются на сервер Tornex. Подписки запрашиваются напрямую по HTTPS.", "Локально") }
-        item { InfoRow("Сетевое ядро", "sing-box libbox 1.14.6 (arm64-v8a), Android VpnService. Если подключение не удаётся, причина выводится на главном экране.", "sing-box") }
-        item { InfoRow("Версия", "Tornex VPN ${BuildInfo.VERSION} · Android 8.0+ · Kotlin / Jetpack Compose", null) }
+        item {
+            NxCard(onClick = { showAboutDialog = true }) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("О приложении", fontWeight = FontWeight.SemiBold, color = Nx.Text)
+                        Text("Версия, защита данных и сетевое ядро", fontSize = 12.sp, color = Nx.Muted)
+                    }
+                    Text("›", color = Nx.Violet, fontSize = 24.sp)
+                }
+            }
+        }
+    }
+    if (showAboutDialog) {
+        AlertDialog(
+            onDismissRequest = { showAboutDialog = false },
+            title = { Text("О приложении") },
+            text = {
+                Column(
+                    Modifier.fillMaxWidth().heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    InfoRow("Защита данных", "AES-256-GCM, ключ в Android Keystore, файл в noBackupFilesDir. Android Backup отключён.", "Включено")
+                    InfoRow("Передача данных", "Конфигурации не отправляются на сервер Tornex. Подписки запрашиваются напрямую по HTTPS.", "Локально")
+                    InfoRow("Сетевое ядро", "sing-box libbox 1.14.6 (arm64-v8a), Android VpnService. Если подключение не удаётся, причина выводится на главном экране.", "sing-box")
+                    InfoRow("Версия", "Tornex VPN ${BuildInfo.VERSION} · Android 8.0+ · Kotlin / Jetpack Compose", null)
+                }
+            },
+            confirmButton = { TextButton(onClick = { showAboutDialog = false }) { Text("Готово") } }
+        )
     }
 }
 

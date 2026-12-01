@@ -24,6 +24,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -104,6 +105,7 @@ internal fun HomeScreen(
     onImport: () -> Unit,
     onImportFile: () -> Unit,
     onOpenServers: () -> Unit,
+    onOpenSubscription: (String) -> Unit,
     vpnStatus: String,
     vpnMessage: String,
     traffic: TrafficUiState,
@@ -155,26 +157,27 @@ internal fun HomeScreen(
                 accent
             )
         }
+        if (pinConnectionButton) {
+            // Keep the connection control fixed; only the secondary actions and cards scroll.
+            ConnectionPanel(
+                connected, starting, failed, connectionDuration, selected != null,
+                connectionStyle == "compact" || isLandscape,
+                onConnect,
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(top = 0.dp, bottom = 2.dp)
+            )
+        }
         LazyColumn(
             modifier = Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = nxScreenBottomPadding()),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = if (pinConnectionButton) 4.dp else 8.dp, bottom = nxScreenBottomPadding()),
             verticalArrangement = Arrangement.spacedBy(14.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-        if (pinConnectionButton && !isLandscape) {
-            stickyHeader {
-                ConnectionPanel(
-                    connected, starting, failed, connectionDuration, selected != null,
-                    connectionStyle == "compact", onConnect,
-                    Modifier.fillMaxWidth().background(Nx.Bg.copy(alpha = 0.96f)).padding(vertical = 6.dp)
-                )
-            }
-        } else {
+        if (!pinConnectionButton) {
             item {
                 ConnectionPanel(
                     connected, starting, failed, connectionDuration, selected != null,
                     connectionStyle == "compact" || isLandscape, onConnect,
-                    Modifier.fillMaxWidth().padding(top = 4.dp)
+                    Modifier.fillMaxWidth()
                 )
             }
         }
@@ -251,7 +254,7 @@ internal fun HomeScreen(
         }
         snapshot.subscriptions.filter { it.showOnHome }.sortedByDescending { it.pinned }.forEach { subscription ->
             item(key = "home-sub-${subscription.id}") {
-                NxCard(onClick = onOpenServers) {
+                NxCard(onClick = { onOpenSubscription(subscription.id) }) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(subscription.name, color = Nx.Text, fontWeight = FontWeight.SemiBold)
@@ -430,7 +433,9 @@ internal fun ServersScreen(
     onUpdateSubscription: (SubscriptionProfile) -> Unit = {},
     onRefreshSubscription: (SubscriptionProfile) -> Unit = {},
     onPingSubscription: (SubscriptionProfile) -> Unit = {},
-    onDeleteSubscription: (SubscriptionProfile) -> Unit = {}
+    onDeleteSubscription: (SubscriptionProfile) -> Unit = {},
+    focusSubscriptionId: String? = null,
+    onSubscriptionFocusConsumed: () -> Unit = {}
 ) {
     val queryFiltered = snapshot.nodes.filter {
         it.name.contains(query, true) || it.host.contains(query, true) || it.protocol.contains(query, true)
@@ -476,7 +481,7 @@ internal fun ServersScreen(
         if (sortMode == "none") nodes else nodes.sortedWith(order)
     val sections = snapshot.subscriptions.sortedByDescending { it.pinned }.mapNotNull { sub ->
         val list = applyNodeSort(filtered.filter { node -> node.id in sub.nodeIds || node.subscriptionId == sub.id })
-        if (list.isEmpty() && sub.enabled) null else sub to list
+        if (list.isEmpty() && sub.enabled && sub.id != focusSubscriptionId) null else sub to list
     }
     val linkedNodeIds = snapshot.subscriptions.flatMapTo(HashSet()) { it.nodeIds }
     val knownSubscriptionIds = snapshot.subscriptions.map { it.id }.toSet()
@@ -489,11 +494,33 @@ internal fun ServersScreen(
     var collapsedSubscriptionIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var editingSubscription by remember { mutableStateOf<SubscriptionProfile?>(null) }
     var filterDialogOpen by remember { mutableStateOf(false) }
+    var highlightedSubscriptionId by remember { mutableStateOf<String?>(null) }
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(focusSubscriptionId) {
+        val targetId = focusSubscriptionId ?: return@LaunchedEffect
+        val targetSection = sections.indexOfFirst { it.first.id == targetId }
+        if (targetSection >= 0) {
+            var targetIndex = 5 + if (filtered.isEmpty()) 1 else 0
+            for (index in 0 until targetSection) {
+                val (previousSubscription, previousNodes) = sections[index]
+                val previousExpanded = previousSubscription.enabled && !previousSubscription.hideServers &&
+                    (!allowCollapseSubscriptions || previousSubscription.keepExpanded || previousSubscription.id !in collapsedSubscriptionIds)
+                targetIndex += 1 + if (previousExpanded) previousNodes.size else 0
+            }
+            highlightedSubscriptionId = targetId
+            runCatching { listState.animateScrollToItem(targetIndex.coerceAtLeast(0)) }
+            delay(2_400L)
+            if (highlightedSubscriptionId == targetId) highlightedSubscriptionId = null
+        }
+        onSubscriptionFocusConsumed()
+    }
     val activeFilterCount = (if (protocolFilter != "all") 1 else 0) +
         (if (sortMode != "none") 1 else 0) +
         (if (pingFilter != "all") 1 else 0)
 
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = nxScreenBottomPadding()),
         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -519,7 +546,8 @@ internal fun ServersScreen(
                             "latency" to "Время отклика конфигов",
                             "sort_ping" to "Сортировка по результатам теста",
                             "clear_tests" to "Очистить результаты теста",
-                            "refresh_subscriptions" to "Обновить подписки"
+                            "refresh_subscriptions" to "Обновить подписки",
+                            "subscription_settings" to "Настройки подписок"
                         )
                         actions.forEach { (key, title) ->
                             DropdownMenuItem(
@@ -607,7 +635,11 @@ internal fun ServersScreen(
                 val activeChecks = allSubscriptionNodes.count { it.id in probingNodeIds }
                 NxCard(
                     padding = 12,
-                    borderColor = if (subscription.pinned) Nx.Violet.copy(alpha = 0.65f) else Nx.Line,
+                    borderColor = when {
+                        highlightedSubscriptionId == subscription.id -> Nx.Cyan
+                        subscription.pinned -> Nx.Violet.copy(alpha = 0.65f)
+                        else -> Nx.Line
+                    },
                     container = if (subscription.enabled) Nx.Surface else Nx.Surface.copy(alpha = 0.78f)
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {

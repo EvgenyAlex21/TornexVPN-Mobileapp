@@ -352,7 +352,7 @@ private fun detectPhysicalNetworkType(context: Context): String {
 }
 
 private enum class BackupDialogMode { EXPORT, IMPORT }
-internal enum class SettingsPage { OVERVIEW, SUBSCRIPTIONS, TRAFFIC, APP, PING, STATISTICS, URL_SCHEMES, TRAFFIC_RULES, ROUTE_RULES, GEO_RESOURCES, LOGS }
+internal enum class SettingsPage { OVERVIEW, TRAFFIC, APP, PING, STATISTICS, URL_SCHEMES, TRAFFIC_RULES, ROUTE_RULES, GEO_RESOURCES, LOGS }
 
 private enum class Tab(val title: String) {
     HOME("Главная"), SERVERS("Серверы"), ROUTING("Маршруты"), SETTINGS("Настройки")
@@ -437,6 +437,8 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
     var pingTunnelTestResult by remember { mutableStateOf<String?>(null) }
     var nodePendingDelete by remember { mutableStateOf<NodeProfile?>(null) }
     var subscriptionPendingDelete by remember { mutableStateOf<SubscriptionProfile?>(null) }
+    var showSubscriptionSettingsDialog by remember { mutableStateOf(false) }
+    var focusedSubscriptionId by remember { mutableStateOf<String?>(null) }
     var launchableApps by remember { mutableStateOf(emptyList<LaunchableApp>()) }
     var lastBackPressMillis by remember { mutableStateOf(0L) }
 
@@ -454,6 +456,7 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                 importedBackupBytes = null
             }
             showImportDialog -> showImportDialog = false
+            showSubscriptionSettingsDialog -> showSubscriptionSettingsDialog = false
             showEngineInfo -> showEngineInfo = false
             nodePendingDelete != null -> nodePendingDelete = null
             subscriptionPendingDelete != null -> subscriptionPendingDelete = null
@@ -1771,6 +1774,11 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                             onImport = { showImportDialog = true },
                             onImportFile = { filePicker.launch(arrayOf("text/*", "application/json", "application/octet-stream")) },
                             onOpenServers = { activeTab = Tab.SERVERS },
+                            onOpenSubscription = { subscriptionId ->
+                                searchText = ""
+                                focusedSubscriptionId = subscriptionId
+                                activeTab = Tab.SERVERS
+                            },
                             vpnStatus = vpnStatus,
                             vpnMessage = vpnMessage,
                             traffic = trafficStats,
@@ -1883,6 +1891,7 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                             },
                             onManageAction = { action ->
                                 when (action) {
+                                    "subscription_settings" -> showSubscriptionSettingsDialog = true
                                     "restart" -> restartVpnService()
                                     "delete_all" -> pendingBulkAction = "delete_all"
                                     "duplicates" -> removeDuplicateProfiles()
@@ -1897,7 +1906,9 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                                     }
                                     "refresh_subscriptions" -> refreshAllSubscriptions()
                                 }
-                            }
+                            },
+                            focusSubscriptionId = focusedSubscriptionId,
+                            onSubscriptionFocusConsumed = { focusedSubscriptionId = null }
                         )
                         Tab.ROUTING -> RoutingScreen(
                             settings = snapshot.settings,
@@ -1922,7 +1933,6 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                         Tab.SETTINGS -> when (settingsPage) {
                             SettingsPage.OVERVIEW -> SettingsScreen(
                                 snapshot = snapshot,
-                                refreshingSubscriptionId = refreshingSubscriptionId,
                                 notificationsAllowed = notificationsAllowed,
                                 onRequestNotifications = { requestNotifications() },
                                 onOpenNotificationSettings = { openNotificationSettings() },
@@ -1939,24 +1949,8 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                                     if (!vaultAvailable) notifyUser("Защищённое хранилище недоступно; восстановление заблокировано")
                                     else backupImporter.launch(arrayOf("application/vnd.tornex.backup", "application/octet-stream", "application/*"))
                                 },
-                                onDeleteSubscription = { subscription ->
-                                    if (snapshot.settings.confirmDelete) subscriptionPendingDelete = subscription
-                                    else scope.launch { runCatching { deleteSubscriptionNow(subscription) }.onSuccess { notifyUser("Подписка и её серверы удалены") }.onFailure { notifyUser("Не удалось удалить подписку: ${it.message}") } }
-                                },
-                                onRefreshSubscription = { subscription ->
-                                    if (refreshingSubscriptionId == null) {
-                                        refreshingSubscriptionId = subscription.id
-                                        scope.launch {
-                                            runCatching { refreshSubscriptionNow(subscription) }
-                                                .onSuccess { count -> notifyUser("Подписка обновлена. Серверов: $count") }
-                                                .onFailure { error -> notifyUser("Не удалось обновить подписку: ${error.message}") }
-                                            refreshingSubscriptionId = null
-                                        }
-                                    }
-                                },
                                 onOpenPage = { settingsPage = it }
                             )
-                            SettingsPage.SUBSCRIPTIONS -> SubscriptionSettingsPage(snapshot.settings, { saveSnapshot(snapshot.copy(settings = it)) }) { settingsPage = SettingsPage.OVERVIEW }
                             SettingsPage.TRAFFIC -> TrafficSettingsPage(snapshot.settings, { saveSnapshot(snapshot.copy(settings = it)) }, { settingsPage = SettingsPage.OVERVIEW }, ::copyToClipboard)
                             SettingsPage.PING -> PingSettingsPage(
                                 settings = snapshot.settings,
@@ -2021,6 +2015,14 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                 )
             }
         }
+    }
+
+    if (showSubscriptionSettingsDialog) {
+        SubscriptionSettingsDialog(
+            settings = snapshot.settings,
+            onSettingsChange = { next -> saveSnapshot(snapshot.copy(settings = next)) },
+            onDismiss = { showSubscriptionSettingsDialog = false }
+        )
     }
 
     qrBitmap?.let { bitmap ->

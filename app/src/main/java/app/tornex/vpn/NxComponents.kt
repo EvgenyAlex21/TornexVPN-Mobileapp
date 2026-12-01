@@ -428,7 +428,7 @@ internal fun NxBottomNav(items: List<NxNavItem>, selected: Int, onSelect: (Int) 
 @Composable
 internal fun nxScreenBottomPadding(): Dp {
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
-    return if (landscape) 24.dp else 112.dp
+    return if (landscape) 28.dp else 152.dp
 }
 
 /** Compact vertical navigation rail used when the device is in landscape orientation. */
@@ -443,9 +443,9 @@ internal fun NxSideNav(
     val hapticClick = rememberNxHapticClick()
     Column(
         modifier = modifier
-            .width(82.dp)
+            .width(64.dp)
             .navigationBarsPadding()
-            .padding(start = 8.dp, top = 8.dp, bottom = 8.dp)
+            .padding(start = 6.dp, top = 8.dp, bottom = 8.dp)
             .clip(shape)
             .background(Color(0xF2141622))
             .border(1.dp, Nx.Line, shape)
@@ -463,21 +463,13 @@ internal fun NxSideNav(
                     .clickable { hapticClick(); onSelect(index) }
                     .padding(horizontal = 3.dp, vertical = 10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(3.dp)
+                verticalArrangement = Arrangement.spacedBy(0.dp)
             ) {
                 Icon(
                     item.icon,
                     contentDescription = item.label,
                     tint = if (active) Nx.Violet else Nx.Muted,
-                    modifier = Modifier.size(21.dp)
-                )
-                Text(
-                    item.label,
-                    fontSize = 9.sp,
-                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                    color = if (active) Nx.Text else Nx.Muted,
-                    textAlign = TextAlign.Center,
-                    maxLines = 2
+                    modifier = Modifier.size(24.dp)
                 )
             }
         }

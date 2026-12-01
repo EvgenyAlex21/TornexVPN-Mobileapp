@@ -14,7 +14,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -34,6 +36,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import app.tornex.vpn.data.AppSettings
 import app.tornex.vpn.data.RemoteRuleSet
 import app.tornex.vpn.data.TrafficRouteRule
@@ -88,7 +91,7 @@ internal object TornexEventLog {
 @Composable
 private fun FeaturePage(title: String, subtitle: String, onBack: () -> Unit, content: @Composable () -> Unit) {
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 132.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = nxScreenBottomPadding()),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -102,112 +105,164 @@ private fun FeaturePage(title: String, subtitle: String, onBack: () -> Unit, con
 
 @Composable
 internal fun SubscriptionSettingsPage(settings: AppSettings, onSettingsChange: (AppSettings) -> Unit, onBack: () -> Unit) {
+    FeaturePage("Настройки подписок", "Фоновое обновление и правила обновления", onBack) {
+        SubscriptionSettingsContent(settings, onSettingsChange)
+    }
+}
+
+@Composable
+internal fun SubscriptionSettingsDialog(
+    settings: AppSettings,
+    onSettingsChange: (AppSettings) -> Unit,
+    onDismiss: () -> Unit
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            modifier = Modifier.fillMaxWidth().heightIn(max = 760.dp),
+            shape = RoundedCornerShape(26.dp),
+            color = Nx.Bg,
+            tonalElevation = 8.dp
+        ) {
+            Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Настройки подписок", color = Nx.Text, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                        Text("Автообновление, проверки и HTTP", color = Nx.Muted, fontSize = 12.sp)
+                    }
+                    TextButton(onClick = onDismiss) { Text("Готово", color = Nx.Violet) }
+                }
+                Column(
+                    Modifier.fillMaxWidth().heightIn(max = 650.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    SubscriptionSettingsContent(settings, onSettingsChange)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SubscriptionSettingsContent(settings: AppSettings, onSettingsChange: (AppSettings) -> Unit) {
     var intervalText by remember(settings.subscriptionRefreshIntervalMinutes) { mutableStateOf((settings.subscriptionRefreshIntervalMinutes / 60).coerceIn(1, 730).toString()) }
     var intervalError by remember { mutableStateOf<String?>(null) }
-    FeaturePage("Настройки подписок", "Фоновое обновление и правила обновления", onBack) {
-        NxCard {
-            NxSwitchRow(
-                "Автоматическое обновление подписок",
-                "WorkManager запускает обновление с выбранным интервалом при доступности сети. Android может отложить фоновую задачу.",
-                settings.autoRefreshSubscriptions,
-                onChange = { onSettingsChange(settings.copy(autoRefreshSubscriptions = it)) }
-            )
-            NxSwitchRow(
-                "Обновлять при открытии приложения",
-                "Проверить все сохранённые HTTPS-подписки после запуска Tornex.",
-                settings.autoRefreshOnLaunch,
-                onChange = { onSettingsChange(settings.copy(autoRefreshOnLaunch = it)) }
-            )
-            NxSwitchRow(
-                "Уведомлять об успешном обновлении",
-                "Показывать системное уведомление после фонового обновления подписки. Требуется разрешение уведомлений Android.",
-                settings.notifyOnSubscriptionUpdate,
-                onChange = { onSettingsChange(settings.copy(notifyOnSubscriptionUpdate = it)) }
-            )
-            NxSwitchRow(
-                "Пинговать при открытии",
-                "Запустить endpoint-проверку после загрузки хранилища. Для GET/HEAD используйте отдельную проверку активного туннеля.",
-                settings.pingOnLaunch,
-                onChange = { onSettingsChange(settings.copy(pingOnLaunch = it)) }
-            )
-            NxSwitchRow(
-                "Подключаться при открытии",
-                "Автоматически подключать последний выбранный сервер после открытия Tornex.",
-                settings.autoConnectOnLaunch,
-                onChange = { onSettingsChange(settings.copy(autoConnectOnLaunch = it)) }
-            )
-            NxSwitchRow(
-                "Подключаться к последнему использованному",
-                "Если выключено, при автоподключении выбирается первый сервер списка.",
-                settings.connectToLastUsed,
-                onChange = { onSettingsChange(settings.copy(connectToLastUsed = it)) },
-                enabled = settings.autoConnectOnLaunch
-            )
-            NxSwitchRow(
-                "Разрешить сворачивание подписок",
-                "Показывать управление сворачиванием групп серверов по каждой подписке.",
-                settings.allowCollapseSubscriptions,
-                onChange = { onSettingsChange(settings.copy(allowCollapseSubscriptions = it)) }
-            )
-        }
-        NxCard {
-            Text("Интервал автообновления, часов", color = Nx.Text, fontWeight = FontWeight.SemiBold)
-            Text("От 1 до 730 часов. Android WorkManager может запускать периодическую задачу с задержкой из-за режима энергосбережения и ограничений фоновой работы. Значение по умолчанию: 24 часа.", color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp, bottom = 10.dp))
-            OutlinedTextField(
-                value = intervalText,
-                onValueChange = { intervalText = it.filter(Char::isDigit).take(5); intervalError = null },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                label = { Text("Часы (1–730)") },
-                colors = nxFieldColors()
-            )
-            intervalError?.let { Text(it, color = Nx.Red, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp)) }
-            NxPrimaryButton("Сохранить интервал", {
-                val value = intervalText.toIntOrNull()
-                if (value == null || value !in 1..730) intervalError = "Введите число от 1 до 730 часов"
-                else {
-                    onSettingsChange(settings.copy(subscriptionRefreshIntervalMinutes = value * 60))
-                    intervalError = null
-                }
-            }, Modifier.fillMaxWidth())
-        }
-        var userAgentText by remember(settings.subscriptionUserAgent) { mutableStateOf(settings.subscriptionUserAgent) }
-        var timeoutText by remember(settings.subscriptionRequestTimeoutSeconds) { mutableStateOf(settings.subscriptionRequestTimeoutSeconds.toString()) }
-        NxCard {
-            Text("HTTP-запрос подписки", color = Nx.Text, fontWeight = FontWeight.SemiBold)
-            OutlinedTextField(
-                value = userAgentText,
-                onValueChange = { userAgentText = it.take(256).replace(Regex("[\\r\\n]"), " ") },
-                modifier = Modifier.fillMaxWidth(), singleLine = true,
-                label = { Text("User-Agent") }, colors = nxFieldColors()
-            )
-            OutlinedTextField(
-                value = timeoutText,
-                onValueChange = { timeoutText = it.filter(Char::isDigit).take(2) },
-                modifier = Modifier.fillMaxWidth(), singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                label = { Text("Тайм-аут, секунд (5–60)") }, colors = nxFieldColors()
-            )
-            NxPrimaryButton("Сохранить HTTP-настройки", {
-                val seconds = timeoutText.toIntOrNull()
-                if (userAgentText.isNotBlank() && seconds != null && seconds in 5..60) {
-                    onSettingsChange(settings.copy(subscriptionUserAgent = userAgentText.trim(), subscriptionRequestTimeoutSeconds = seconds))
-                }
-            }, Modifier.fillMaxWidth(), enabled = userAgentText.isNotBlank() && timeoutText.toIntOrNull() in 5..60)
-            NxSwitchRow(
-                "Отправлять HWID в Cookie",
-                "По согласию передавать случайный ID установки в Cookie HWID. По умолчанию выключено; не является обходом ограничений провайдера.",
-                settings.sendHwidInCookie,
-                { onSettingsChange(settings.copy(sendHwidInCookie = it)) }
-            )
-            Text("Значение User-Agent отправляется только HTTPS-серверам подписок. HWID не передаётся, если переключатель выключен.", color = Nx.Muted, fontSize = 10.sp, modifier = Modifier.padding(top = 4.dp))
-        }
-        NxCard(borderColor = Nx.Amber.copy(alpha = 0.4f)) {
-            Text("Безопасность HTTPS", color = Nx.Text, fontWeight = FontWeight.SemiBold)
-            NxSwitchRow("Разрешить небезопасные сертификаты", "Отключает проверку цепочки сертификата и имени только для загрузки подписок. Это повышает риск подмены ссылок, логинов и конфигураций; используйте лишь при доверии к сети и серверу.", settings.allowInsecureSubscriptionCertificates, { onSettingsChange(settings.copy(allowInsecureSubscriptionCertificates = it)) })
-            Text("По умолчанию выключено. Для VPN outbound и DNS TLS проверка сертификатов остаётся обязательной.", color = Nx.Amber, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
-        }
+    var userAgentText by remember(settings.subscriptionUserAgent) { mutableStateOf(settings.subscriptionUserAgent) }
+    var timeoutText by remember(settings.subscriptionRequestTimeoutSeconds) { mutableStateOf(settings.subscriptionRequestTimeoutSeconds.toString()) }
+
+    NxCard {
+        NxSwitchRow(
+            "Автоматическое обновление подписок",
+            "WorkManager запускает обновление с выбранным интервалом при доступности сети. Android может отложить фоновую задачу.",
+            settings.autoRefreshSubscriptions,
+            onChange = { onSettingsChange(settings.copy(autoRefreshSubscriptions = it)) }
+        )
+        NxSwitchRow(
+            "Обновлять при открытии приложения",
+            "Проверить все сохранённые HTTPS-подписки после запуска Tornex.",
+            settings.autoRefreshOnLaunch,
+            onChange = { onSettingsChange(settings.copy(autoRefreshOnLaunch = it)) }
+        )
+        NxSwitchRow(
+            "Уведомлять об успешном обновлении",
+            "Показывать системное уведомление после фонового обновления подписки. Требуется разрешение уведомлений Android.",
+            settings.notifyOnSubscriptionUpdate,
+            onChange = { onSettingsChange(settings.copy(notifyOnSubscriptionUpdate = it)) }
+        )
+        NxSwitchRow(
+            "Пинговать при открытии",
+            "Запустить endpoint-проверку после загрузки хранилища. Для GET/HEAD используйте отдельную проверку активного туннеля.",
+            settings.pingOnLaunch,
+            onChange = { onSettingsChange(settings.copy(pingOnLaunch = it)) }
+        )
+        NxSwitchRow(
+            "Автопроверка серверов",
+            "Проверять серверы при запуске и после обновления подписок.",
+            settings.autoPingServers,
+            onChange = { onSettingsChange(settings.copy(autoPingServers = it)) }
+        )
+        NxSwitchRow(
+            "Подключаться при открытии",
+            "Автоматически подключать последний выбранный сервер после открытия Tornex.",
+            settings.autoConnectOnLaunch,
+            onChange = { onSettingsChange(settings.copy(autoConnectOnLaunch = it)) }
+        )
+        NxSwitchRow(
+            "Подключаться к последнему использованному",
+            "Если выключено, при автоподключении выбирается первый сервер списка.",
+            settings.connectToLastUsed,
+            onChange = { onSettingsChange(settings.copy(connectToLastUsed = it)) },
+            enabled = settings.autoConnectOnLaunch
+        )
+        NxSwitchRow(
+            "Разрешить сворачивание подписок",
+            "Показывать управление сворачиванием групп серверов по каждой подписке.",
+            settings.allowCollapseSubscriptions,
+            onChange = { onSettingsChange(settings.copy(allowCollapseSubscriptions = it)) }
+        )
+    }
+    NxCard {
+        Text("Интервал автообновления, часов", color = Nx.Text, fontWeight = FontWeight.SemiBold)
+        Text("От 1 до 730 часов. Android WorkManager может запускать периодическую задачу с задержкой из-за режима энергосбережения и ограничений фоновой работы. Значение по умолчанию: 24 часа.", color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp, bottom = 10.dp))
+        OutlinedTextField(
+            value = intervalText,
+            onValueChange = { intervalText = it.filter(Char::isDigit).take(5); intervalError = null },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            label = { Text("Часы (1–730)") },
+            colors = nxFieldColors()
+        )
+        intervalError?.let { Text(it, color = Nx.Red, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp)) }
+        NxPrimaryButton("Сохранить интервал", {
+            val value = intervalText.toIntOrNull()
+            if (value == null || value !in 1..730) intervalError = "Введите число от 1 до 730 часов"
+            else {
+                onSettingsChange(settings.copy(subscriptionRefreshIntervalMinutes = value * 60))
+                intervalError = null
+            }
+        }, Modifier.fillMaxWidth())
+    }
+    NxCard {
+        Text("HTTP-запрос подписки", color = Nx.Text, fontWeight = FontWeight.SemiBold)
+        OutlinedTextField(
+            value = userAgentText,
+            onValueChange = { userAgentText = it.take(256).replace(Regex("[\\r\\n]"), " ") },
+            modifier = Modifier.fillMaxWidth(), singleLine = true,
+            label = { Text("User-Agent") }, colors = nxFieldColors()
+        )
+        OutlinedTextField(
+            value = timeoutText,
+            onValueChange = { timeoutText = it.filter(Char::isDigit).take(2) },
+            modifier = Modifier.fillMaxWidth(), singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            label = { Text("Тайм-аут, секунд (5–60)") }, colors = nxFieldColors()
+        )
+        NxPrimaryButton("Сохранить HTTP-настройки", {
+            val seconds = timeoutText.toIntOrNull()
+            if (userAgentText.isNotBlank() && seconds != null && seconds in 5..60) {
+                onSettingsChange(settings.copy(subscriptionUserAgent = userAgentText.trim(), subscriptionRequestTimeoutSeconds = seconds))
+            }
+        }, Modifier.fillMaxWidth(), enabled = userAgentText.isNotBlank() && timeoutText.toIntOrNull() in 5..60)
+        NxSwitchRow(
+            "Отправлять HWID в Cookie",
+            "По согласию передавать случайный ID установки в Cookie HWID. По умолчанию выключено; не является обходом ограничений провайдера.",
+            settings.sendHwidInCookie,
+            { onSettingsChange(settings.copy(sendHwidInCookie = it)) }
+        )
+        Text("Значение User-Agent отправляется только HTTPS-серверам подписок. HWID не передаётся, если переключатель выключен.", color = Nx.Muted, fontSize = 10.sp, modifier = Modifier.padding(top = 4.dp))
+    }
+    NxCard(borderColor = Nx.Amber.copy(alpha = 0.4f)) {
+        Text("Безопасность HTTPS", color = Nx.Text, fontWeight = FontWeight.SemiBold)
+        NxSwitchRow(
+            "Разрешить небезопасные сертификаты",
+            "Отключает проверку цепочки сертификата и имени только для загрузки подписок. Это повышает риск подмены ссылок, логинов и конфигураций; используйте лишь при доверии к сети и серверу.",
+            settings.allowInsecureSubscriptionCertificates,
+            { onSettingsChange(settings.copy(allowInsecureSubscriptionCertificates = it)) }
+        )
+        Text("По умолчанию выключено. Для VPN outbound и DNS TLS проверка сертификатов остаётся обязательной.", color = Nx.Amber, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
     }
 }
 
@@ -718,7 +773,6 @@ private fun UrlSchemeGroupDialog(
 
 @Composable
 internal fun TrafficPresetsPage(settings: AppSettings, onSettingsChange: (AppSettings) -> Unit, onBack: () -> Unit) {
-    var showCommunityCatalog by remember { mutableStateOf(false) }
     val presetIds = listOf("basic", "ru_direct", "tracker_block", "social_proxy")
     val presetNames = listOf("Базовый набор", ".RU / .SU напрямую", "Блокировка трекеров", "Социальные сети через VPN")
     val descriptions = listOf(
@@ -744,24 +798,6 @@ internal fun TrafficPresetsPage(settings: AppSettings, onSettingsChange: (AppSet
                 }
             }
         }
-        NxCard(onClick = { showCommunityCatalog = true }) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Правила сообщества", color = Nx.Text, fontWeight = FontWeight.SemiBold)
-                    Text("Готовые SRS-наборы: Китай, реклама, YouTube, соцсети и другие", color = Nx.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
-                }
-                Text("${COMMUNITY_RULE_CATALOG.size} ›", color = Nx.Violet, fontWeight = FontWeight.SemiBold)
-            }
-        }
-    }
-    if (showCommunityCatalog) {
-        CommunityRuleCatalogDialog(
-            title = "Правила сообщества",
-            subtitle = "Готовые SRS rule-set проекта MetaCubeX. Выберите набор, затем он появится в списке удалённых rule-set.",
-            settings = settings,
-            onSettingsChange = onSettingsChange,
-            onDismiss = { showCommunityCatalog = false }
-        )
     }
 }
 
