@@ -172,6 +172,11 @@ import kotlinx.coroutines.flow.first
 import java.io.InputStream
 import java.util.UUID
 
+private const val AUTO_SELECT_TCP_PARALLELISM = 8
+private const val AUTO_SELECT_TCP_TIMEOUT_MILLIS = 1_200
+private const val AUTO_SELECT_HTTPS_TIMEOUT_MILLIS = 2_200
+private const val AUTO_SELECT_HTTPS_CANDIDATE_LIMIT = 8
+
 private fun currentNotificationPermissionState(context: Context): Boolean {
     val runtimePermissionGranted = Build.VERSION.SDK_INT < 33 ||
         ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
@@ -1416,9 +1421,65 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                     return@launch
                 }
 
-                val prioritizedCandidates = compatibleCandidates.sortedBy { pingMsByNode[it.id] ?: Long.MAX_VALUE }
-                autoSelectTotal = prioritizedCandidates.size
-                probeAllProgress = 0
+                val cachedPingMsByNode = pingMsByNode
+                val physicalNetwork = physicalNetworkForEndpointProbe()
+                val tcpRankedCandidates = ArrayList<Triple<NodeProfile, EndpointProbeResult, Long?>>()
+
+                // Stage 1: run bounded parallel direct probes over the physical network.
+                for (batch in compatibleCandidates.chunked(AUTO_SELECT_TCP_PARALLELISM)) {
+                    val batchResults = withContext(Dispatchers.IO) {
+                        batch.map { node ->
+                            async {
+                                val result = if (physicalNetwork == null) {
+                                    EndpointProbe.probe(
+                                        profile = node,
+                                        timeoutMillis = AUTO_SELECT_TCP_TIMEOUT_MILLIS
+                                    )
+                                } else {
+                                    EndpointProbe.probe(
+                                        profile = node,
+                                        timeoutMillis = AUTO_SELECT_TCP_TIMEOUT_MILLIS,
+                                        resolver = HostResolver { host -> physicalNetwork.getAllByName(host).toList() },
+                                        connector = TcpConnector { address, port, timeoutMillis ->
+                                            java.net.Socket().use { socket ->
+                                                physicalNetwork.bindSocket(socket)
+                                                socket.connect(java.net.InetSocketAddress(address, port), timeoutMillis)
+                                            }
+                                        }
+                                    )
+                                }
+                                val rankLatency = when (result) {
+                                    is EndpointProbeResult.TcpReachable -> result.connectMillis
+                                    // UDP-only protocols cannot be tested with TCP; DNS time is only a
+                                    // candidate-priority hint and is not presented as a TCP ping.
+                                    is EndpointProbeResult.DnsResolved -> result.dnsMillis
+                                    else -> null
+                                }
+                                Triple(node, result, rankLatency)
+                            }
+                        }.awaitAll()
+                    }
+                    tcpRankedCandidates.addAll(batchResults)
+                    recordProbeResults(batchResults.map { (node, result, _) -> node.id to result })
+                    probeAllProgress += batchResults.size
+                }
+
+                val freshlyReachable = tcpRankedCandidates
+                    .filter { it.third != null }
+                    .sortedWith(
+                        compareBy<Triple<NodeProfile, EndpointProbeResult, Long?>> { it.third ?: Long.MAX_VALUE }
+                            .thenBy { cachedPingMsByNode[it.first.id] ?: Long.MAX_VALUE }
+                    )
+                    .map { it.first }
+                val prioritizedCandidates = if (freshlyReachable.isNotEmpty()) {
+                    freshlyReachable
+                } else {
+                    // Some networks filter direct probes. Retain cached candidates as a last resort.
+                    compatibleCandidates.sortedBy { cachedPingMsByNode[it.id] ?: Long.MAX_VALUE }
+                }
+                val httpsCandidates = prioritizedCandidates.take(AUTO_SELECT_HTTPS_CANDIDATE_LIMIT)
+                autoSelectTotal = compatibleCandidates.size + httpsCandidates.size
+                probeAllProgress = compatibleCandidates.size
                 probingNodeIds = emptySet()
 
                 suspend fun waitForVpnNetwork(): Boolean {
@@ -1432,12 +1493,15 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                 suspend fun verifyInternetThroughVpn(): app.tornex.vpn.diagnostics.TunnelHttpProbeResult =
                     withContext(Dispatchers.IO) {
                         EndpointProbe.probeCurrentTunnelHttpWithFallback(
-                            tunnelProbeUrls(),
-                            timeoutMillis = 4_000
+                            tunnelProbeUrls().take(2),
+                            timeoutMillis = AUTO_SELECT_HTTPS_TIMEOUT_MILLIS,
+                            method = "GET",
+                            repeats = 1,
+                            keepAlive = false
                         )
                     }
 
-                val candidateBatches = prioritizedCandidates.chunked(8)
+                val candidateBatches = httpsCandidates.chunked(AUTO_SELECT_TCP_PARALLELISM)
                 var bestNode: NodeProfile? = null
                 var bestTunnelProbe: app.tornex.vpn.diagnostics.TunnelHttpProbeResult? = null
 
@@ -1496,7 +1560,7 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                     return result
                 }
 
-                var testedCandidates = 0
+                var testedCandidates = compatibleCandidates.size
                 for (batch in candidateBatches) {
                     var batchBestNode: NodeProfile? = null
                     var batchBestProbe: app.tornex.vpn.diagnostics.TunnelHttpProbeResult? = null
