@@ -1464,19 +1464,26 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                     probeAllProgress += batchResults.size
                 }
 
-                val freshlyReachable = tcpRankedCandidates
-                    .filter { it.third != null }
+                // TCP connect time and DNS resolution time are different measurements.
+                // Keep their rankings separate: TCP-reachable nodes always go first,
+                // DNS-only UDP nodes follow, and cached successful probes fill the gaps.
+                val tcpReachableCandidates = tcpRankedCandidates
+                    .filter { it.second is EndpointProbeResult.TcpReachable && it.third != null }
                     .sortedWith(
                         compareBy<Triple<NodeProfile, EndpointProbeResult, Long?>> { it.third ?: Long.MAX_VALUE }
                             .thenBy { cachedPingMsByNode[it.first.id] ?: Long.MAX_VALUE }
                     )
                     .map { it.first }
-                val prioritizedCandidates = if (freshlyReachable.isNotEmpty()) {
-                    freshlyReachable
-                } else {
-                    // Some networks filter direct probes. Retain cached candidates as a last resort.
-                    compatibleCandidates.sortedBy { cachedPingMsByNode[it.id] ?: Long.MAX_VALUE }
-                }
+                val udpDnsCandidates = tcpRankedCandidates
+                    .filter { it.second is EndpointProbeResult.DnsResolved && it.third != null }
+                    .sortedBy { it.third ?: Long.MAX_VALUE }
+                    .map { it.first }
+                val freshlyRankedCandidates = tcpReachableCandidates + udpDnsCandidates
+                val freshlyRankedIds = freshlyRankedCandidates.mapTo(HashSet()) { it.id }
+                val cachedFallbackCandidates = compatibleCandidates
+                    .filter { it.id !in freshlyRankedIds }
+                    .sortedBy { cachedPingMsByNode[it.id] ?: Long.MAX_VALUE }
+                val prioritizedCandidates = freshlyRankedCandidates + cachedFallbackCandidates
                 val httpsCandidates = prioritizedCandidates.take(AUTO_SELECT_HTTPS_CANDIDATE_LIMIT)
                 autoSelectTotal = compatibleCandidates.size + httpsCandidates.size
                 probeAllProgress = compatibleCandidates.size
