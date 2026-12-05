@@ -175,7 +175,6 @@ import java.util.UUID
 private const val AUTO_SELECT_TCP_PARALLELISM = 8
 private const val AUTO_SELECT_TCP_TIMEOUT_MILLIS = 1_200
 private const val AUTO_SELECT_HTTPS_TIMEOUT_MILLIS = 2_200
-private const val AUTO_SELECT_HTTPS_CANDIDATE_LIMIT = 8
 
 private fun currentNotificationPermissionState(context: Context): Boolean {
     val runtimePermissionGranted = Build.VERSION.SDK_INT < 33 ||
@@ -1484,8 +1483,8 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                     .filter { it.id !in freshlyRankedIds }
                     .sortedBy { cachedPingMsByNode[it.id] ?: Long.MAX_VALUE }
                 val prioritizedCandidates = freshlyRankedCandidates + cachedFallbackCandidates
-                val httpsCandidates = prioritizedCandidates.take(AUTO_SELECT_HTTPS_CANDIDATE_LIMIT)
-                autoSelectTotal = compatibleCandidates.size + httpsCandidates.size
+                // Keep all ranked candidates: eight is the batch size, not a search limit.
+                autoSelectTotal = compatibleCandidates.size + prioritizedCandidates.size
                 probeAllProgress = compatibleCandidates.size
                 probingNodeIds = emptySet()
 
@@ -1508,7 +1507,7 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
                         )
                     }
 
-                val candidateBatches = httpsCandidates.chunked(AUTO_SELECT_TCP_PARALLELISM)
+                val candidateBatches = prioritizedCandidates.chunked(AUTO_SELECT_TCP_PARALLELISM)
                 var bestNode: NodeProfile? = null
                 var bestTunnelProbe: app.tornex.vpn.diagnostics.TunnelHttpProbeResult? = null
 
