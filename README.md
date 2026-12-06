@@ -19,6 +19,20 @@
   <img src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?logo=jetpackcompose&logoColor=white" alt="Jetpack Compose" />
 </p>
 
+
+<!-- TORNEX_PLATFORM_SWITCHER_START -->
+<div align="center">
+
+### 🌍 Tornex VPN на разных платформах
+
+**✅ 📱 Android** &nbsp; · &nbsp; [📺 Android TV](https://github.com/EvgenyAlex21/TornexVPN-AndroidTVapp) &nbsp; · &nbsp; [🖥️ Windows](https://github.com/EvgenyAlex21/TornexVPN-Desktopapp)
+
+*Один проект — три клиента. Выберите версию для своего устройства.*
+
+</div>
+<!-- TORNEX_PLATFORM_SWITCHER_END -->
+
+
 ---
 
 ## Содержание
@@ -301,6 +315,13 @@ gradlew.bat test
 - **Поддерживаемая ABI в текущем Gradle-конфиге — `arm64-v8a`.** Другие архитектуры не включены в текущую сборку.
 - **VPN-серверы и подписки предоставляются сторонними операторами.** Tornex не контролирует их доступность, политику хранения данных и безопасность.
 - **Внешний аудит безопасности не заявлен.** Не используйте приложение как единственное средство защиты критически важных данных без собственного тестирования.
+
+## 🌐 Другие версии Tornex VPN
+
+Нужен Tornex на телевизоре или компьютере? Перейдите в соответствующий репозиторий:
+
+- 📺 **[Tornex VPN for Android TV](https://github.com/EvgenyAlex21/TornexVPN-AndroidTVapp)** — версия для Android TV и Google TV с управлением пультом.
+- 🖥️ **[Tornex VPN for Windows](https://github.com/EvgenyAlex21/TornexVPN-Desktopapp)** — desktop-клиент для Windows 10/11.
 
 ## 📄 Лицензирование и благодарности
 
