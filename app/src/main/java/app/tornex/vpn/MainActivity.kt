@@ -156,6 +156,7 @@ import app.tornex.vpn.importer.SubscriptionFetcher
 import app.tornex.vpn.importer.SubscriptionMetadataParser
 import app.tornex.vpn.subscription.SubscriptionManager
 import app.tornex.vpn.subscription.SubscriptionRefreshScheduler
+import app.tornex.vpn.subscription.SubscriptionExpiryNotificationScheduler
 import app.tornex.vpn.platform.TornexVpnService
 import app.tornex.vpn.platform.TornexQuickSettingsTileService
 import app.tornex.vpn.platform.VpnRuntimeStatus
@@ -1995,7 +1996,7 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
         vaultAvailable,
         snapshot.settings.autoRefreshSubscriptions,
         snapshot.settings.subscriptionRefreshIntervalMinutes,
-        snapshot.subscriptions.map { it.id to it.customRefreshIntervalMinutes }
+        snapshot.subscriptions.map { it.id to it.customRefreshIntervalMinutes },
     ) {
         if (isLoaded && vaultAvailable) {
             try {
@@ -2013,7 +2014,30 @@ private fun TornexAppContent(store: EncryptedProfileStore, initialImportText: St
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                notifyUser("Не удалось настроить автообновление подписок: ${error.message}")
+                notifyUser("Не удалось настроить автообновление/уведомления подписок: ${error.message}")
+            }
+        }
+    }
+
+    LaunchedEffect(
+        isLoaded,
+        vaultAvailable,
+        snapshot.subscriptions.map { it.id to it.usage?.expiresAtEpochSeconds }
+    ) {
+        if (isLoaded && vaultAvailable) {
+            try {
+                withContext(Dispatchers.IO) {
+                    SubscriptionExpiryNotificationScheduler.sync(
+                        context = context,
+                        hasExpiringSubscriptions = snapshot.subscriptions.any {
+                            (it.usage?.expiresAtEpochSeconds ?: 0L) > 0L
+                        }
+                    )
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                notifyUser("Не удалось настроить уведомления об окончании подписок: ${error.message}")
             }
         }
     }

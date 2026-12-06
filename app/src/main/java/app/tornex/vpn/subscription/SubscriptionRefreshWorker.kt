@@ -81,6 +81,16 @@ class SubscriptionRefreshWorker(
                     webPageUrl = fetched.webPageUrl
                 )
                 withContext(Dispatchers.IO) { store.save(merged) }
+                runCatching {
+                    SubscriptionExpiryNotificationScheduler.sync(
+                        context = applicationContext,
+                        hasExpiringSubscriptions = merged.subscriptions.any {
+                            (it.usage?.expiresAtEpochSeconds ?: 0L) > 0L
+                        }
+                    )
+                }.onFailure {
+                    android.util.Log.w("TornexExpiry", "Не удалось обновить планировщик уведомлений о сроке подписки", it)
+                }
                 refreshedNodeCount = merged.subscriptions.firstOrNull { it.id == subscriptionId }?.nodeIds?.size
                 refreshedName = latestSubscription.name
                 shouldNotify = latest.settings.notifyOnSubscriptionUpdate
